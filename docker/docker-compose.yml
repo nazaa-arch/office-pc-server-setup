@@ -106,7 +106,7 @@ services:
       - office_net
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:v0.6.5
+    image: ghcr.io/open-webui/open-webui:v0.14.3
     container_name: office-open-webui
     profiles: ["ai"]
     restart: unless-stopped
