@@ -76,7 +76,7 @@ def get_total_ram_gb() -> float | None:
                     return round(kb / (1024 * 1024), 2)
         elif system == "Windows":
             class _MemoryStatusEx(ctypes.Structure):
-                _fields_ = [
+                _fields_ = (
                     ("dwLength", ctypes.c_ulong),
                     ("dwMemoryLoad", ctypes.c_ulong),
                     ("ullTotalPhys", ctypes.c_ulonglong),
@@ -86,7 +86,7 @@ def get_total_ram_gb() -> float | None:
                     ("ullTotalVirtual", ctypes.c_ulonglong),
                     ("ullAvailVirtual", ctypes.c_ulonglong),
                     ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                ]
+                )
 
             stat = _MemoryStatusEx()
             stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
