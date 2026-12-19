@@ -85,7 +85,7 @@ services:
       - office_net
 
   ollama:
-    image: ollama/ollama:0.6.5
+    image: ollama/ollama:0.40.22
     container_name: office-ollama
     profiles: ["ai"]
     restart: unless-stopped
