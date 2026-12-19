@@ -94,6 +94,14 @@ class TestConfigAudit(unittest.TestCase):
         self.assertTrue(good_report.passed)
         self.assertEqual(len(good_report.findings), 0)
 
+    def test_empty_compose_reports_compose_000(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+            report = audit_directory(root)
+            self.assertFalse(report.passed)
+            self.assertEqual([f.rule_id for f in report.findings], ["COMPOSE-000"])
+
     def test_generate_secure_env_replaces_placeholders(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dst = Path(tmp) / ".env"

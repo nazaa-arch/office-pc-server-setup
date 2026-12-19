@@ -29,7 +29,7 @@ jobs:
       - name: Run unit tests
         run: python -W error::SyntaxWarning -m unittest discover -s tests -v
 
-      - name: Audit Docker server configuration
+      - name: Audit Docker server configuration (offline parser)
         run: python -m server_setup audit --dir docker
 
   lint-and-validate:
@@ -41,14 +41,16 @@ jobs:
       - name: ShellCheck bash scripts
         run: shellcheck scripts/*.sh
 
-      - name: Validate Docker Compose syntax
+      - name: Validate Docker Compose syntax & audit via Docker CLI
         env:
           WEBUI_SECRET_KEY: ci-validation-dummy-secret
-        run: docker compose -f docker/docker-compose.yml --profile core --profile ai --profile monitoring --profile admin config -q
-
-      - name: Lint Python with ruff
         run: |
-          pip install --quiet ruff
+          docker compose -f docker/docker-compose.yml --profile "*" config -q
+          python3 -m server_setup audit --dir docker --use-docker-cli
+
+      - name: Lint Python with pinned ruff
+        run: |
+          pip install --quiet ruff==0.11.12
           ruff check server_setup tests
 
   powershell-lint:

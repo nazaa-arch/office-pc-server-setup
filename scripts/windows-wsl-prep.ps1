@@ -18,12 +18,12 @@ function Invoke-CheckedCommand {
   }
 }
 
-Write-Host "[1/6] Setting 24/7 Power Plan (disable sleep, hibernate & disk timeout on AC power)..."
+Write-Output "[1/7] Setting 24/7 Power Plan (disable sleep, hibernate & disk timeout on AC power)..."
 Invoke-CheckedCommand -FilePath "powercfg" -Arguments @("/change", "standby-timeout-ac", "0")
 Invoke-CheckedCommand -FilePath "powercfg" -Arguments @("/change", "hibernate-timeout-ac", "0")
 Invoke-CheckedCommand -FilePath "powercfg" -Arguments @("/change", "disk-timeout-ac", "0")
 
-Write-Host "[2/6] Configuring Windows Update active hours (07:00-23:00) to avoid daytime reboots..."
+Write-Output "[2/7] Configuring Windows Update active hours (07:00-23:00) to avoid daytime reboots..."
 $uxKey = "HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings"
 if (-not (Test-Path $uxKey)) {
   New-Item -Path $uxKey -Force | Out-Null
@@ -31,7 +31,7 @@ if (-not (Test-Path $uxKey)) {
 Set-ItemProperty -Path $uxKey -Name "ActiveHoursStart" -Type DWord -Value 7
 Set-ItemProperty -Path $uxKey -Name "ActiveHoursEnd" -Type DWord -Value 23
 
-Write-Host "[3/6] Writing %USERPROFILE%\.wslconfig (vmIdleTimeout=-1, networkingMode=mirrored)..."
+Write-Output "[3/7] Writing %USERPROFILE%\.wslconfig (vmIdleTimeout=-1, networkingMode=mirrored)..."
 $wslConfigPath = Join-Path $env:USERPROFILE ".wslconfig"
 $wslConfigContent = @"
 [wsl2]
@@ -41,8 +41,7 @@ autoMemoryReclaim=gradual
 "@
 Set-Content -Path $wslConfigPath -Value $wslConfigContent -Encoding UTF8
 
-Write-Host "[4/6] Enabling WSL2 + Ubuntu-24.04..."
-# Exit code 0 = installed, -1978335189 or 1 may occur if already installed; check explicitly
+Write-Output "[4/7] Enabling WSL2 + Ubuntu-24.04..."
 & wsl --install -d Ubuntu-24.04 --no-launch
 if ($LASTEXITCODE -ne 0) {
   Write-Warning "wsl --install returned exit code $LASTEXITCODE (Ubuntu-24.04 may already be installed). Verifying..."
@@ -52,7 +51,7 @@ if ($LASTEXITCODE -ne 0) {
   }
 }
 
-Write-Host "[5/6] Installing Git, Python 3.13, and Tailscale via winget (Docker Engine runs inside WSL2)..."
+Write-Output "[5/7] Installing Git, Python 3.13, and Tailscale via winget (Docker Engine runs inside WSL2)..."
 $packages = @(
   "Git.Git",
   "Python.Python.3.13",
@@ -61,25 +60,52 @@ $packages = @(
 # winget returns -1978335189 (0x8A15002B) when package is already installed & up to date
 $wingetOk = @(0, -1978335189)
 foreach ($pkg in $packages) {
-  Write-Host "  Installing $pkg..."
+  Write-Output "  Installing $pkg..."
   Invoke-CheckedCommand -FilePath "winget" -Arguments @(
     "install", "--id", $pkg, "--exact",
     "--accept-package-agreements", "--accept-source-agreements", "--silent"
   ) -AllowedExitCodes $wingetOk
 }
 
-Write-Host "[6/6] Registering startup Scheduled Task so WSL2 boots automatically at system startup..."
+Write-Output "[6/7] Registering startup Scheduled Task under current user (S4U + sleep infinity)..."
 $taskName = "OfficeServerWSL2Boot"
-$action = New-ScheduledTaskAction -Execute "wsl.exe" -Argument "-d Ubuntu-24.04 --exec /bin/true"
+$currentUser = "$env:USERDOMAIN\$env:USERNAME"
+$action = New-ScheduledTaskAction -Execute "wsl.exe" -Argument "-d Ubuntu-24.04 --exec sleep infinity"
 $trigger = New-ScheduledTaskTrigger -AtStartup
-$principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+# S4U runs under the distro-owning user without requiring an interactive desktop login
+$principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType S4U -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet `
+  -AllowStartIfOnBatteries `
+  -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) `
+  -RestartCount 3 `
+  -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-Write-Host ""
-Write-Host "Windows/WSL2 preparation complete!"
-Write-Host "Next steps after reboot:"
-Write-Host "  1. Open Ubuntu-24.04, enable systemd in /etc/wsl.conf ([boot] systemd=true), then run 'wsl --shutdown'."
-Write-Host "  2. Inside Ubuntu-24.04, install native Docker Engine via:"
-Write-Host "     sudo bash scripts/ubuntu-bootstrap.sh"
-Write-Host "  3. Verify readiness: python3 -m server_setup preflight"
+Write-Output "[7/7] Checking Hyper-V Firewall for mirrored networking (inbound HTTP/HTTPS 80 & 443)..."
+if (Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue) {
+  $wslVmCreatorId = "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"
+  foreach ($port in @(80, 443)) {
+    $ruleName = "OfficeServer-WSL-Port-$port"
+    if (-not (Get-NetFirewallHyperVRule -Name $ruleName -ErrorAction SilentlyContinue)) {
+      New-NetFirewallHyperVRule `
+        -Name $ruleName `
+        -DisplayName "Office Server WSL2 Inbound TCP $port" `
+        -Direction Inbound `
+        -VMCreatorId $wslVmCreatorId `
+        -Protocol TCP `
+        -LocalPorts $port `
+        -Action Allow | Out-Null
+    }
+  }
+} else {
+  Write-Output "  Hyper-V Firewall cmdlets not available on this Windows build; configure inbound 80/443 in Windows Firewall if needed."
+}
+
+Write-Output ""
+Write-Output "Windows/WSL2 preparation complete!"
+Write-Output "Next steps after reboot:"
+Write-Output "  1. Open Ubuntu-24.04, enable systemd in /etc/wsl.conf ([boot] systemd=true), then run 'wsl --shutdown'."
+Write-Output "  2. Inside Ubuntu-24.04, install native Docker Engine via:"
+Write-Output "     sudo bash scripts/ubuntu-bootstrap.sh"
+Write-Output "  3. Verify readiness: python3 -m server_setup preflight"

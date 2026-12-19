@@ -3,6 +3,7 @@
 # Daily Automated Backup Script (Configs + Docker Named Volumes)
 # - Sets umask 077 so backups & checksums are readable only by owner (0600)
 # - Stops SQLite-backed containers briefly for consistent snapshots (auto-restarts on exit)
+# - Filters volumes by Compose project label (with fallback to known volume names)
 # - Verifies archive integrity via `tar -tzf` and `sha256sum -c`
 #
 # Example root cron (daily at 02:30 WIB via `sudo crontab -e`):
@@ -14,6 +15,7 @@ umask 077
 CONFIG_DIR="${1:-./docker}"
 BACKUP_DIR="${2:-./backups}"
 RETENTION_DAYS="${3:-14}"
+COMPOSE_PROJECT="${4:-docker}"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 STAGING_DIR="$(mktemp -d)"
 ARCHIVE_NAME="office-server-backup-${TIMESTAMP}.tar.gz"
@@ -40,7 +42,8 @@ cp -a "${CONFIG_DIR}/." "${STAGING_DIR}/config/"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   echo "[2/4] Pausing running SQLite-backed office containers for consistent snapshots..."
   for cname in office-uptime-kuma office-open-webui office-portainer; do
-    if docker ps --format '{{.Names}}' | grep -qx "${cname}"; then
+    running="$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null || echo "false")"
+    if [[ "${running}" == "true" ]]; then
       docker stop "${cname}" >/dev/null
       STOPPED_CONTAINERS+=("${cname}")
     fi
@@ -48,10 +51,17 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
 
   echo "[3/4] Backing up Docker named volumes..."
   mkdir -p "${STAGING_DIR}/volumes"
-  VOLUME_LIST="$(docker volume ls --format '{{.Name}}' | grep -E '(uptime_kuma_data|open_webui_data|portainer_data|caddy_data|caddy_config)$' || true)"
+  VOLUME_LIST="$(docker volume ls --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --format '{{.Name}}' 2>/dev/null || true)"
+  if [[ -z "${VOLUME_LIST}" ]]; then
+    VOLUME_LIST="$(docker volume ls --format '{{.Name}}' | grep -E '(uptime_kuma_data|open_webui_data|portainer_data|caddy_data|caddy_config)$' || true)"
+  fi
   if [[ -n "${VOLUME_LIST}" ]]; then
     while IFS= read -r vol; do
       [[ -z "${vol}" ]] && continue
+      # Skip huge Ollama model cache volume (re-pullable) unless explicitly desired
+      if [[ "${vol}" == *ollama_data ]]; then
+        continue
+      fi
       echo "  - Volume: ${vol}"
       docker run --rm \
         -v "${vol}:/volume:ro" \

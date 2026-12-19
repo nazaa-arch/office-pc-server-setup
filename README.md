@@ -83,7 +83,7 @@ sudo python3 -m server_setup audit --ssh
 docker compose -f docker/docker-compose.yml --profile core up -d
 ```
 
-> **Catatan Akses Layanan Lokal (`127.0.0.1`):** Port yang diikat ke `127.0.0.1` tidak otomatis dapat diakses melalui IP Tailscale (dan sengaja tidak diikat ke `0.0.0.0` karena Docker melewati UFW). Gunakan subdomain Caddy HTTPS (`https://ai.office.local`, `https://status.office.local`), `tailscale serve --bg http://127.0.0.1:<port>`, atau SSH port-forwarding.
+> **Catatan Akses Layanan Lokal (`127.0.0.1`):** Port yang diikat ke `127.0.0.1` tidak otomatis dapat diakses melalui IP Tailscale (dan sengaja tidak diikat ke `0.0.0.0` karena Docker melewati UFW). Gunakan subdomain Caddy HTTPS (`https://ai.office.home.arpa`, `https://status.office.home.arpa` — lengkapi entri DNS/hosts & pasang Root CA dari `caddy_data/caddy/pki/authorities/local/root.crt` sesuai [docs/DAY1_CHECKLIST.md](docs/DAY1_CHECKLIST.md)), `tailscale serve --bg http://127.0.0.1:<port>`, atau SSH port-forwarding.
 
 ---
 

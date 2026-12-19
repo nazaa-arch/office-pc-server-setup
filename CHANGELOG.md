@@ -2,6 +2,15 @@
 
 All notable changes to **office-pc-server-setup** are documented in this file.
 
+## [0.2.1] - 2026-12-19
+
+### Fixed
+- **CI Lint & Reproducibility:** Pinned `ruff==0.11.12` with explicit `[tool.ruff.lint]` config in `pyproject.toml`, resolved all ruff lint findings, and replaced `Write-Host` with `Write-Output` in `scripts/windows-wsl-prep.ps1` for clean `PSScriptAnalyzer`.
+- **Docker CLI Audit:** Added `--profile "*"` to `docker compose config --format json` in `config_audit.py` and added `COMPOSE-000` when 0 services are parsed.
+- **WSL2 Startup Task & Hyper-V Firewall:** Switched Scheduled Task to current user (`-LogonType S4U`), `--exec sleep infinity`, unlimited execution time, and added Hyper-V Firewall rules for ports 80/443 under `networkingMode=mirrored`.
+- **Caddy HTTPS & DNS:** Switched default host from `.local` to RFC 8375 `office.home.arpa`, added `:80` HTTP-to-HTTPS redirect (`308`), and documented DNS/hosts + Caddy Root CA trust steps.
+- **Line Endings & Bash Hardening:** Added `.gitattributes` (`*.sh text eol=lf`), `mkdir -p /run/sshd` before `sshd -t` (Ubuntu 24.04 socket activation), WSL2 auto-detection in `ubuntu-bootstrap.sh`, and `docker inspect` + Compose project volume filtering in `backup.sh`.
+
 ## [0.2.0] - 2026-12-19
 
 ### Fixed

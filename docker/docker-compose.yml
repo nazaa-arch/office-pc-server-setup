@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
     environment:
       - TZ=${TZ:-Asia/Jakarta}
-      - SERVER_HOST=${SERVER_HOST:-office.local}
+      - SERVER_HOST=${SERVER_HOST:-office.home.arpa}
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"

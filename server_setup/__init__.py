@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from importlib import metadata
 from pathlib import Path
-import re
 
 from .config_audit import (
     AuditFinding,
@@ -13,7 +13,12 @@ from .config_audit import (
     audit_directory,
     generate_secure_env,
 )
-from .preflight import PreflightReport, check_port_status, get_total_ram_gb, run_preflight
+from .preflight import (
+    PreflightReport,
+    check_port_status,
+    get_total_ram_gb,
+    run_preflight,
+)
 
 
 def _resolve_version() -> str:
@@ -31,10 +36,10 @@ def _resolve_version() -> str:
 __version__ = _resolve_version()
 
 __all__ = [
-    "__version__",
     "AuditFinding",
     "AuditReport",
     "PreflightReport",
+    "__version__",
     "audit_active_ssh",
     "audit_directory",
     "check_port_status",

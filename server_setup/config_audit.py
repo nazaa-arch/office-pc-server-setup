@@ -57,24 +57,25 @@ class AuditReport:
 
 
 def _try_docker_compose_json(path: Path) -> dict[str, Any] | None:
-    """Use `docker compose config --format json` when available for authoritative parsing."""
+    """Use `docker compose --profile "*" config --format json` when available for authoritative parsing."""
     if shutil.which("docker") is None:
         return None
     env = dict(os.environ)
     env.setdefault("WEBUI_SECRET_KEY", "audit-dummy-secret-value")
     try:
         res = subprocess.run(
-            ["docker", "compose", "-f", str(path), "config", "--format", "json"],
+            ["docker", "compose", "-f", str(path), "--profile", "*", "config", "--format", "json"],
             capture_output=True,
             text=True,
             timeout=8,
             env=env,
+            check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
             data = json.loads(res.stdout)
             if isinstance(data, dict) and isinstance(data.get("services"), dict):
                 return data
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return None
 
@@ -158,7 +159,7 @@ def _port_is_exposed_admin(port_spec: Any) -> int | None:
     # "9000:9000" -> len 2, no host IP -> exposed on 0.0.0.0!
     # "0.0.0.0:9000:9000" -> len 3, host_ip == 0.0.0.0 -> exposed!
     # "127.0.0.1:${PORT:-9000}:9000" -> host_ip == 127.0.0.1 -> safe!
-    if spec.startswith("127.0.0.1:") or spec.startswith("[::1]:") or spec.startswith("100."):
+    if spec.startswith(("127.0.0.1:", "[::1]:", "100.")):
         return None
     last_part = parts[-1].split("/")[0]
     m = re.search(r"(\d+)$", last_part)
@@ -172,6 +173,19 @@ def audit_compose_file(path: Path, use_docker_cli: bool = False) -> list[AuditFi
     findings: list[AuditFinding] = []
     parsed_json = _try_docker_compose_json(path) if use_docker_cli else None
     services = parsed_json["services"] if parsed_json else _parse_compose_services_fallback(path)
+
+    if not services:
+        findings.append(
+            AuditFinding(
+                rule_id="COMPOSE-000",
+                severity="HIGH",
+                file=str(path),
+                line=1,
+                message="Zero services parsed from Compose file (check syntax or active `--profile` filters).",
+                remediation="Ensure services are defined under `services:` and `--profile '*'` is enabled when using `docker compose config`.",
+            )
+        )
+        return findings
 
     for svc_name, svc in services.items():
         line = int(svc.get("_line", 1))
@@ -377,7 +391,7 @@ def audit_active_ssh(sshd_t_output: str | None = None) -> AuditReport:
                     ),
                 ),
             )
-        res = subprocess.run(["sshd", "-T"], capture_output=True, text=True, timeout=5)
+        res = subprocess.run(["sshd", "-T"], capture_output=True, text=True, timeout=5, check=False)
         if res.returncode != 0:
             return AuditReport(
                 target_dir="sshd -T",

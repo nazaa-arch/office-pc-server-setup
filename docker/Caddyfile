@@ -1,18 +1,23 @@
 # Local HTTPS reverse-proxy routing for the Office PC Server.
-# Uses `tls internal` so passwords (Open WebUI / Uptime Kuma) never traverse plaintext HTTP.
+# Uses RFC 8375 `.home.arpa` (avoids mDNS `.local` conflicts) with `tls internal`.
 # Uses subdomains (not subpaths) because Uptime Kuma requires root path `/`.
 # Dozzle and Portainer are intentionally NOT exposed here — use `tailscale serve` or SSH tunnel.
 
 :80 {
-	respond /health "office-server-ok" 200
+	handle /health {
+		respond "office-server-ok" 200
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
 }
 
-ai.{$SERVER_HOST:office.local} {
+ai.{$SERVER_HOST:office.home.arpa} {
 	tls internal
 	reverse_proxy open-webui:8080
 }
 
-status.{$SERVER_HOST:office.local} {
+status.{$SERVER_HOST:office.home.arpa} {
 	tls internal
 	reverse_proxy uptime-kuma:3001
 }

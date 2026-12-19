@@ -100,16 +100,31 @@ Sebelum install OS, masuk ke BIOS/UEFI (`Del`, `F2`, atau `F10` saat boot):
 
 > **PENTING — `127.0.0.1` tidak otomatis bisa diakses lewat Tailscale!**  
 > Layanan yang diikat ke `127.0.0.1` (Uptime Kuma `:3001`, Dozzle `:8080`, Portainer `:9000`, Open WebUI `:3000`) hanya bisa diakses secara lokal. Pilih salah satu cara aman berikut:
-> - **Caddy HTTPS (LAN / internal DNS):** Akses via subdomain `https://ai.office.local` dan `https://status.office.local` (`tls internal`).
-> - **Tailscale Serve (Direkomendasikan untuk akses privat + HTTPS otomatis):**
->   ```bash
->   sudo tailscale serve --bg --https=8443 http://127.0.0.1:3001  # Uptime Kuma
->   sudo tailscale serve --bg --https=8444 http://127.0.0.1:8080  # Dozzle
->   ```
-> - **SSH Port Forwarding (sementara untuk admin):**
->   ```bash
->   ssh -L 9000:127.0.0.1:9000 -L 8080:127.0.0.1:8080 <user>@<ip-server>
->   ```
+>
+> **Cara 1 — Caddy HTTPS Subdomain (LAN / DNS Internal):**
+> 1. Tambahkan entri DNS lokal di router kantor, Pi-hole, atau file `hosts` klien (`/etc/hosts` di Linux/macOS atau `C:\Windows\System32\drivers\etc\hosts` di Windows):
+>    ```text
+>    <IP-PC-KANTOR>  ai.office.home.arpa status.office.home.arpa
+>    ```
+>    *(Domain `.home.arpa` mengikuti RFC 8375 agar tidak bentrok dengan mDNS `.local`. Request HTTP di port 80 otomatis di-redirect ke HTTPS.)*
+> 2. Agar browser tidak menampilkan peringatan sertifikat dari `tls internal`, ekspor Root CA Caddy dan pasang di perangkat klien (Trusted Root Certification Authorities):
+>    ```bash
+>    docker cp office-caddy:/data/caddy/pki/authorities/local/root.crt ./office-server-root-ca.crt
+>    ```
+> 3. Akses `https://ai.office.home.arpa` dan `https://status.office.home.arpa`.
+>
+> **Cara 2 — Tailscale Serve (Direkomendasikan: akses privat + HTTPS otomatis tanpa install CA manual):**
+> ```bash
+> sudo tailscale serve --bg --https=8443 http://127.0.0.1:3001  # Uptime Kuma
+> sudo tailscale serve --bg --https=8444 http://127.0.0.1:8080  # Dozzle
+> ```
+>
+> **Cara 3 — SSH Port Forwarding (sementara untuk admin):**
+> ```bash
+> ssh -L 9000:127.0.0.1:9000 -L 8080:127.0.0.1:8080 <user>@<ip-server>
+> ```
+>
+> *(Khusus jalur Windows/WSL2 `networkingMode=mirrored`: trafik LAN masuk melewati Hyper-V Firewall; `scripts/windows-wsl-prep.ps1` otomatis menambahkan rule inbound TCP 80/443 jika cmdlet `New-NetFirewallHyperVRule` tersedia.)*
 
 ---
 

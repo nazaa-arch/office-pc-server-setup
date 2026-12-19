@@ -10,9 +10,9 @@ import shutil
 import socket
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Sequence
 
 DEFAULT_SERVER_PORTS: tuple[int, ...] = (80, 443, 3000, 3001, 8080, 9000, 11434)
 DEFAULT_REQUIRED_TOOLS: tuple[str, ...] = ("git", "docker", "tailscale", "ssh")
@@ -95,7 +95,7 @@ def get_total_ram_gb() -> float | None:
         elif system == "Darwin":
             out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()
             return round(int(out) / (1024**3), 2)
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return None
 
@@ -133,12 +133,13 @@ def check_docker_runtime() -> DockerStatus:
             capture_output=True,
             text=True,
             timeout=5,
+            check=False,
         )
         if res.returncode == 0:
             compose_ok = True
             compose_ver = res.stdout.strip() or "available"
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError):
+        compose_ok = False
 
     daemon_ok = False
     server_ver: str | None = None
@@ -148,12 +149,13 @@ def check_docker_runtime() -> DockerStatus:
             capture_output=True,
             text=True,
             timeout=5,
+            check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
             daemon_ok = True
             server_ver = res.stdout.strip()
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError):
+        daemon_ok = False
 
     return DockerStatus(compose_ok, compose_ver, daemon_ok, server_ver)
 
@@ -182,11 +184,7 @@ def run_preflight(
         for t in tools
     )
     docker_status = check_docker_runtime() if check_docker else DockerStatus(False, None, False, None)
-    port_statuses = (
-        tuple(check_port_status(p) for p in ports)
-        if check_ports
-        else tuple()
-    )
+    port_statuses = tuple(check_port_status(p) for p in ports) if check_ports else ()
 
     recommendations: list[str] = []
     if not disk_ok:

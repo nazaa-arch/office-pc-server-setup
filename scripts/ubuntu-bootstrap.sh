@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Office PC -> Ubuntu / Debian 24/7 Local Server Bootstrap Script
+# Automatically detects WSL2 and skips bare-metal-only steps (UFW, Fail2ban, sleep mask, SSH).
 # Usage: sudo bash scripts/ubuntu-bootstrap.sh [--enable-ssh-hardening] [--install-tailscale]
 # ==============================================================================
 set -euo pipefail
@@ -22,6 +23,12 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+IS_WSL=false
+if grep -qiE '(microsoft|wsl)' /proc/version 2>/dev/null; then
+  IS_WSL=true
+  echo "Detected WSL2 environment — will skip bare-metal sleep/UFW/Fail2ban/SSH steps."
+fi
+
 # Detect distro ID & codename cleanly for both Ubuntu and Debian
 # shellcheck source=/dev/null
 source /etc/os-release
@@ -41,31 +48,48 @@ if [[ -z "${TARGET_HOME}" ]]; then
   exit 1
 fi
 
-echo "[1/8] Updating APT packages (non-interactive) and installing base server utilities..."
+echo "[1/8] Updating APT packages (non-interactive) and installing base utilities..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get upgrade -y \
   -o Dpkg::Options::="--force-confdef" \
   -o Dpkg::Options::="--force-confold"
-apt-get install -y \
-  ca-certificates curl gnupg lsb-release git htop tmux ncdu jq ripgrep \
-  unzip ufw fail2ban unattended-upgrades python3 python3-venv python3-pip \
-  openssh-server net-tools
 
-echo "[2/8] Configuring automatic security updates (unattended-upgrades)..."
-cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+BASE_PKGS=(
+  ca-certificates curl gnupg lsb-release git htop tmux ncdu jq ripgrep
+  unzip python3 python3-venv python3-pip net-tools
+)
+if [[ "${IS_WSL}" == "false" ]]; then
+  BASE_PKGS+=(ufw fail2ban unattended-upgrades openssh-server)
+fi
+apt-get install -y "${BASE_PKGS[@]}"
+
+echo "[2/8] Configuring automatic security updates..."
+if [[ "${IS_WSL}" == "false" ]]; then
+  cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
 EOF
-systemctl enable --now unattended-upgrades 2>/dev/null || true
+  systemctl enable --now unattended-upgrades 2>/dev/null || true
+else
+  echo "Skipped unattended-upgrades inside WSL2."
+fi
 
 echo "[3/8] Configuring timezone (${TIMEZONE}) and NTP..."
-timedatectl set-timezone "${TIMEZONE}" || true
-timedatectl set-ntp true || true
+if [[ "${IS_WSL}" == "false" ]]; then
+  timedatectl set-timezone "${TIMEZONE}" || true
+  timedatectl set-ntp true || true
+else
+  ln -snf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime && echo "${TIMEZONE}" > /etc/timezone || true
+fi
 
-echo "[4/8] Disabling sleep/suspend so the office PC runs 24/7..."
-systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target || true
+echo "[4/8] Power management (disable sleep/suspend on bare-metal desktop PC)..."
+if [[ "${IS_WSL}" == "false" ]]; then
+  systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target || true
+else
+  echo "Skipped systemd sleep mask inside WSL2 (managed by Windows powercfg & .wslconfig)."
+fi
 
 echo "[5/8] Installing Docker Engine, Compose plugin, and log rotation..."
 if ! command -v docker >/dev/null 2>&1; then
@@ -90,7 +114,7 @@ if [[ ! -f /etc/docker/daemon.json ]]; then
   }
 }
 EOF
-  systemctl restart docker || true
+  systemctl restart docker 2>/dev/null || true
 else
   echo "Note: /etc/docker/daemon.json already exists; verify json-file log rotation (max-size=10m, max-file=3)."
 fi
@@ -98,23 +122,30 @@ fi
 if [[ "${TARGET_USER}" != "root" ]]; then
   usermod -aG docker "${TARGET_USER}" || true
 fi
-systemctl enable --now docker
+systemctl enable --now docker 2>/dev/null || service docker start || true
 
 echo "[6/8] Configuring UFW firewall and Fail2ban..."
-ufw default deny incoming
-ufw default allow outgoing
-ufw allow OpenSSH
-ufw allow 80/tcp
-ufw allow 443/tcp
-ufw --force enable
-systemctl enable --now fail2ban
+if [[ "${IS_WSL}" == "false" ]]; then
+  ufw default deny incoming
+  ufw default allow outgoing
+  ufw allow OpenSSH
+  ufw allow 80/tcp
+  ufw allow 443/tcp
+  ufw --force enable
+  systemctl enable --now fail2ban
+else
+  echo "Skipped UFW and Fail2ban inside WSL2 (managed by Windows/Hyper-V firewall)."
+fi
 
 echo "[7/8] Optional SSH key-only hardening (00-office-server-hardening.conf)..."
 HARDENING_FILE="/etc/ssh/sshd_config.d/00-office-server-hardening.conf"
-if [[ "${ENABLE_SSH_HARDENING}" == "true" ]]; then
+if [[ "${IS_WSL}" == "true" ]]; then
+  echo "Skipped OpenSSH hardening inside WSL2."
+elif [[ "${ENABLE_SSH_HARDENING}" == "true" ]]; then
   AUTH_KEYS="${TARGET_HOME}/.ssh/authorized_keys"
   if [[ -s "${AUTH_KEYS}" ]]; then
-    mkdir -p /etc/ssh/sshd_config.d
+    mkdir -p /etc/ssh/sshd_config.d /run/sshd
+    chmod 0755 /run/sshd
     cat > "${HARDENING_FILE}" <<'EOF'
 # Named 00-* so it takes precedence over 50-cloud-init.conf (sshd uses first-match)
 PermitRootLogin no
@@ -154,4 +185,6 @@ echo ""
 echo "Bootstrap complete! Log out and log back in so '${TARGET_USER}' can run docker without sudo."
 echo "Next steps:"
 echo "  python3 -m server_setup preflight"
-echo "  python3 -m server_setup audit --ssh"
+if [[ "${IS_WSL}" == "false" ]]; then
+  echo "  sudo python3 -m server_setup audit --ssh"
+fi
