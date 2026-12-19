@@ -131,6 +131,7 @@ if [[ "${IS_WSL}" == "false" ]]; then
   ufw allow OpenSSH
   ufw allow 80/tcp
   ufw allow 443/tcp
+  ufw allow 443/udp
   ufw --force enable
   systemctl enable --now fail2ban
 else

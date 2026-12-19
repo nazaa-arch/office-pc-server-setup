@@ -57,6 +57,9 @@ Sebelum install OS, masuk ke BIOS/UEFI (`Del`, `F2`, atau `F10` saat boot):
    ```
    Lalu jalankan `wsl --shutdown` dari PowerShell dan buka kembali Ubuntu-24.04.
 3. Di dalam Ubuntu-24.04, jalankan `sudo bash scripts/ubuntu-bootstrap.sh` untuk memasang Docker Engine native.
+4. **Uji boot tanpa login:** Restart PC Windows, **jangan login**, lalu dari perangkat lain cek `curl http://<IP-PC-KANTOR>/health`. Jika sesi `S4U` gagal memulai WSL (sering terjadi pada akun Microsoft), ubah `-LogonType S4U` pada task `OfficeServerWSL2Boot` menjadi `-LogonType Password`.
+
+> **Tip Pra-Kedatangan (Uji di VM):** Sebelum PC kantor tiba, sangat disarankan menguji `ubuntu-bootstrap.sh --enable-ssh-hardening`, `sudo python3 -m server_setup audit --ssh`, `backup.sh`, dan [docs/RESTORE.md](RESTORE.md) sekali di VM Ubuntu 24.04 (misalnya dengan Multipass).
 
 ---
 
