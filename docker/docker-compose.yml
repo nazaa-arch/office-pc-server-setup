@@ -11,7 +11,7 @@
 # ==============================================================================
 services:
   caddy:
-    image: caddy:2.9.1-alpine
+    image: caddy:2.11.9-alpine
     container_name: office-caddy
     profiles: ["core"]
     restart: unless-stopped
