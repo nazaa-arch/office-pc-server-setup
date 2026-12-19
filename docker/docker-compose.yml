@@ -55,7 +55,7 @@ services:
   # Optional admin UI: kept out of `core` because docker.sock write access equals host root.
   # Note: Portainer locks itself if the initial admin account is not created within 5 minutes.
   portainer:
-    image: portainer/portainer-ce:2.27.3-alpine
+    image: portainer/portainer-ce:2.45.5-alpine
     container_name: office-portainer
     profiles: ["admin"]
     restart: unless-stopped
