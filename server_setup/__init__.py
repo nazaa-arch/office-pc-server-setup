@@ -1,16 +1,44 @@
 """Office PC Server Setup: preflight checker, security config auditor, and env generator."""
 
-from .config_audit import AuditFinding, AuditReport, audit_directory, generate_secure_env
-from .preflight import PreflightReport, run_preflight
+from __future__ import annotations
 
-__version__ = "0.1.0"
+from importlib import metadata
+from pathlib import Path
+import re
+
+from .config_audit import (
+    AuditFinding,
+    AuditReport,
+    audit_active_ssh,
+    audit_directory,
+    generate_secure_env,
+)
+from .preflight import PreflightReport, check_port_status, get_total_ram_gb, run_preflight
+
+
+def _resolve_version() -> str:
+    try:
+        return metadata.version("office-pc-server-setup")
+    except metadata.PackageNotFoundError:
+        pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        if pyproject.exists():
+            m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.MULTILINE)
+            if m:
+                return m.group(1)
+        return "0.0.0"
+
+
+__version__ = _resolve_version()
 
 __all__ = [
     "__version__",
     "AuditFinding",
     "AuditReport",
     "PreflightReport",
+    "audit_active_ssh",
     "audit_directory",
+    "check_port_status",
     "generate_secure_env",
+    "get_total_ram_gb",
     "run_preflight",
 ]

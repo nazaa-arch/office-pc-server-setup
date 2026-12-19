@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import os
 import platform
 import shutil
 import socket
+import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -26,6 +29,15 @@ class ToolStatus:
 class PortStatus:
     port: int
     available: bool
+    status: str = "available"  # "available" | "in_use" | "privileged" | "error"
+
+
+@dataclass(frozen=True)
+class DockerStatus:
+    compose_available: bool
+    compose_version: str | None
+    daemon_reachable: bool
+    server_version: str | None
 
 
 @dataclass(frozen=True)
@@ -36,10 +48,13 @@ class PreflightReport:
     architecture: str
     python_version: str
     cpu_cores: int
+    ram_total_gb: float | None
+    ram_ok: bool
     disk_path: str
     disk_total_gb: float
     disk_free_gb: float
     disk_ok: bool
+    docker: DockerStatus
     tools: tuple[ToolStatus, ...]
     ports: tuple[PortStatus, ...]
     readiness_score: int
@@ -49,37 +64,126 @@ class PreflightReport:
         return asdict(self)
 
 
-def check_port_available(port: int, host: str = "127.0.0.1") -> bool:
-    """Return True if a local TCP port can be bound (not currently in use)."""
+def get_total_ram_gb() -> float | None:
+    """Return total system RAM in GiB across Linux, Windows, and macOS (stdlib-only)."""
+    system = platform.system()
+    try:
+        if system == "Linux":
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    return round(kb / (1024 * 1024), 2)
+        elif system == "Windows":
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                return round(stat.ullTotalPhys / (1024**3), 2)
+        elif system == "Darwin":
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()
+            return round(int(out) / (1024**3), 2)
+    except Exception:
+        return None
+    return None
+
+
+def check_port_status(port: int, host: str = "127.0.0.1") -> PortStatus:
+    """Inspect whether a local TCP port is free, in use, or privileged (<1024 without root)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.25)
         try:
             sock.bind((host, port))
-            return True
-        except OSError:
-            return False
+            return PortStatus(port=port, available=True, status="available")
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                return PortStatus(port=port, available=True, status="privileged")
+            if exc.errno == errno.EADDRINUSE:
+                return PortStatus(port=port, available=False, status="in_use")
+            return PortStatus(port=port, available=False, status="error")
+
+
+def check_port_available(port: int, host: str = "127.0.0.1") -> bool:
+    """Return True if the port is not actively bound by another process."""
+    return check_port_status(port, host=host).status != "in_use"
+
+
+def check_docker_runtime() -> DockerStatus:
+    """Check `docker compose version` and whether the Docker daemon is reachable."""
+    if shutil.which("docker") is None:
+        return DockerStatus(False, None, False, None)
+
+    compose_ok = False
+    compose_ver: str | None = None
+    try:
+        res = subprocess.run(
+            ["docker", "compose", "version", "--short"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            compose_ok = True
+            compose_ver = res.stdout.strip() or "available"
+    except Exception:
+        pass
+
+    daemon_ok = False
+    server_ver: str | None = None
+    try:
+        res = subprocess.run(
+            ["docker", "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            daemon_ok = True
+            server_ver = res.stdout.strip()
+    except Exception:
+        pass
+
+    return DockerStatus(compose_ok, compose_ver, daemon_ok, server_ver)
 
 
 def run_preflight(
     disk_path: str | Path = ".",
     min_free_gb: float = 20.0,
+    min_ram_gb: float = 8.0,
     ports: Sequence[int] = DEFAULT_SERVER_PORTS,
     tools: Sequence[str] = DEFAULT_REQUIRED_TOOLS,
     check_ports: bool = True,
+    check_docker: bool = True,
 ) -> PreflightReport:
-    """Inspect host hardware, binaries, disk space, and port availability."""
+    """Inspect host hardware, RAM, binaries, Docker runtime, disk space, and port status."""
     resolved_disk = Path(disk_path).resolve()
     usage = shutil.disk_usage(resolved_disk)
     total_gb = round(usage.total / (1024**3), 2)
     free_gb = round(usage.free / (1024**3), 2)
     disk_ok = free_gb >= min_free_gb
 
+    ram_gb = get_total_ram_gb()
+    ram_ok = ram_gb is None or ram_gb >= min_ram_gb
+
     tool_statuses = tuple(
         ToolStatus(name=t, installed=shutil.which(t) is not None, path=shutil.which(t))
         for t in tools
     )
+    docker_status = check_docker_runtime() if check_docker else DockerStatus(False, None, False, None)
     port_statuses = (
-        tuple(PortStatus(port=p, available=check_port_available(p)) for p in ports)
+        tuple(check_port_status(p) for p in ports)
         if check_ports
         else tuple()
     )
@@ -89,28 +193,54 @@ def run_preflight(
         recommendations.append(
             f"Free disk space ({free_gb} GB) is below recommended {min_free_gb} GB for Docker images & LLM models."
         )
+    if ram_gb is not None and not ram_ok:
+        recommendations.append(
+            f"System RAM ({ram_gb} GB) is below recommended {min_ram_gb} GB for running Ollama local LLMs."
+        )
     for ts in tool_statuses:
         if not ts.installed:
-            recommendations.append(f"Install '{ts.name}' using scripts/ubuntu-bootstrap.sh or scripts/windows-wsl-prep.ps1.")
-    busy_ports = [ps.port for ps in port_statuses if not ps.available]
+            recommendations.append(
+                f"Install '{ts.name}' using scripts/ubuntu-bootstrap.sh or scripts/windows-wsl-prep.ps1."
+            )
+    if check_docker and any(t.name == "docker" and t.installed for t in tool_statuses):
+        if not docker_status.compose_available:
+            recommendations.append("Docker Compose plugin (`docker compose`) is not available.")
+        if not docker_status.daemon_reachable:
+            recommendations.append(
+                "Docker daemon is not reachable (start Docker service or add user to the `docker` group)."
+            )
+
+    busy_ports = [ps.port for ps in port_statuses if ps.status == "in_use"]
     if busy_ports:
         recommendations.append(
-            f"Ports already in use: {', '.join(str(p) for p in busy_ports)}. Adjust overrides in docker/.env if needed."
+            f"Ports already in use: {', '.join(str(p) for p in busy_ports)}. Adjust overrides in docker/.env."
+        )
+    priv_ports = [ps.port for ps in port_statuses if ps.status == "privileged"]
+    if priv_ports:
+        recommendations.append(
+            f"Privileged ports ({', '.join(str(p) for p in priv_ports)}) need root/CAP_NET_BIND_SERVICE (normal when running preflight as non-root)."
         )
 
-    # Compute 0-100 readiness score
     score = 0
-    score += 25 if disk_ok else 10
+    score += 20 if disk_ok else 8
+    score += 15 if ram_ok else 5
     if tool_statuses:
         installed_ratio = sum(1 for t in tool_statuses if t.installed) / len(tool_statuses)
-        score += round(installed_ratio * 55)
+        score += round(installed_ratio * 35)
     else:
-        score += 55
+        score += 35
+    if check_docker:
+        if docker_status.compose_available:
+            score += 8
+        if docker_status.daemon_reachable:
+            score += 7
+    else:
+        score += 15
     if port_statuses:
-        free_ratio = sum(1 for p in port_statuses if p.available) / len(port_statuses)
-        score += round(free_ratio * 20)
+        free_ratio = sum(1 for p in port_statuses if p.status != "in_use") / len(port_statuses)
+        score += round(free_ratio * 15)
     else:
-        score += 20
+        score += 15
 
     return PreflightReport(
         hostname=socket.gethostname(),
@@ -119,10 +249,13 @@ def run_preflight(
         architecture=platform.machine(),
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         cpu_cores=os.cpu_count() or 1,
+        ram_total_gb=ram_gb,
+        ram_ok=ram_ok,
         disk_path=str(resolved_disk),
         disk_total_gb=total_gb,
         disk_free_gb=free_gb,
         disk_ok=disk_ok,
+        docker=docker_status,
         tools=tool_statuses,
         ports=port_statuses,
         readiness_score=min(100, max(0, score)),

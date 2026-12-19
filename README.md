@@ -8,20 +8,20 @@ Paket persiapan siap pakai untuk mengubah **PC kantor baru** menjadi **server lo
 
 ## Fitur Utama
 
-- **Bootstrap Otomatis Linux & Windows/WSL2 (`scripts/`):**
-  - `ubuntu-bootstrap.sh`: Update Ubuntu 24.04/Debian, atur zona waktu `Asia/Jakarta`, matikan *sleep/suspend* untuk uptime 24/7, install Docker Engine + Compose, aktifkan firewall UFW & Fail2ban, opsi *SSH key-only hardening* (dengan proteksi anti-lockout), dan opsi Tailscale VPN.
-  - `windows-wsl-prep.ps1`: Persiapan cepat jika PC datang dengan Windows 11 Pro (disable sleep AC, install WSL2 Ubuntu, Git, Python, Docker Desktop, Tailscale via `winget`).
-  - `backup.sh` & `healthcheck.sh`: Backup harian otomatis dengan checksum SHA-256 + retensi otomatis, serta cek kesehatan server 1 perintah.
+- **Bootstrap Otomatis Ubuntu/Debian & Windows/WSL2 (`scripts/`):**
+  - `ubuntu-bootstrap.sh`: Mendukung **Ubuntu & Debian** (`$ID` dari `/etc/os-release`), update non-interaktif (`--force-confold`), konfigurasi otomatis `unattended-upgrades`, zona waktu `Asia/Jakarta`, matikan *sleep/suspend*, Docker Engine + rotasi log (`10m × 3` di `/etc/docker/daemon.json`), UFW + Fail2ban, SSH hardening `00-office-server-hardening.conf` (menang atas `50-cloud-init.conf` + validasi aman `if sshd -t`), dan opsi Tailscale.
+  - `windows-wsl-prep.ps1`: Persiapan Windows 11 Pro tanpa Docker Desktop (menggunakan **Docker Engine native di WSL2** + `vmIdleTimeout=-1` + `networkingMode=mirrored` + Scheduled Task boot otomatis + jam aktif Windows Update).
+  - `backup.sh` & `healthcheck.sh`: Backup **config + Docker named volumes** dengan `umask 077`, pause container SQLite sementara demi konsistensi data, verifikasi nyata (`tar -tzf` + `sha256sum -c`), dan pruning retensi otomatis.
 - **Modular Docker Compose Stack (`docker/`):**
-  - `--profile core`: **Caddy** (reverse proxy), **Uptime Kuma** (uptime monitor), **Portainer** (manajemen kontainer).
-  - `--profile ai`: **Ollama** + **Open WebUI** (asisten AI privat di jaringan kantor).
-  - `--profile monitoring`: **Dozzle** (live log viewer ringan).
-  - Seluruh image menggunakan versi terpin (*pinned tags*), kebijakan `restart: unless-stopped`, dan port admin diikat ke `127.0.0.1` secara default.
+  - `--profile core`: **Caddy** (HTTPS `tls internal` via subdomain `ai.*` & `status.*`), **Uptime Kuma** (dengan healthcheck).
+  - `--profile ai`: **Ollama** (`mem_limit` + healthcheck) + **Open WebUI** (`condition: service_healthy`, `ENABLE_SIGNUP=false` default).
+  - `--profile monitoring`: **Dozzle** (log viewer lokal, tidak diekspos ke LAN).
+  - `--profile admin`: **Portainer** (opsional terpisah karena akses `docker.sock` setara root).
 - **Zero-Dependency Python CLI (`server_setup/`):**
-  - `preflight`: Cek OS, CPU, ruang disk, ketersediaan binary (`git`, `docker`, `tailscale`, `ssh`), dan konflik port TCP.
-  - `generate-env`: Membuat `docker/.env` dari `.env.example` dengan secret acak kriptografis (`secrets.token_hex`).
-  - `audit`: Audit statis `docker-compose.yml`, `.env`, dan `sshd_config` untuk mendeteksi secret default, `privileged: true`, image `:latest`, atau login root SSH.
-  - `checklist`: Menampilkan checklist Hari-1 Bahasa Indonesia langsung di terminal.
+  - `preflight`: Cek OS, CPU, **RAM** (penting untuk Ollama), ruang disk, binary, `docker compose version`, konektivitas daemon Docker, dan status port (membedakan `EACCES` *privileged* vs `EADDRINUSE`), dengan exit code non-0 jika skor di bawah `--min-score`.
+  - `generate-env`: Membuat `docker/.env` (izin `0600`) dengan secret acak kriptografis.
+  - `audit`: Audit statis/Docker Compose (`docker compose config --format json` atau parser YAML bawaan) untuk 7 aturan keamanan (`COMPOSE-001`–`007`), `.env` (mendeteksi nilai kosong & placeholder), serta **`audit --ssh`** yang membaca konfigurasi efektif langsung dari `sshd -T`.
+  - `checklist`: Menampilkan [docs/DAY1_CHECKLIST.md](docs/DAY1_CHECKLIST.md) (satu sumber kebenaran).
 
 ---
 
@@ -30,22 +30,26 @@ Paket persiapan siap pakai untuk mengubah **PC kantor baru** menjadi **server lo
 ```text
 office-pc-server-setup/
 ├── docs/
-│   └── DAY1_CHECKLIST.md         # Panduan lengkap Hari-1 saat PC kantor datang
+│   ├── DAY1_CHECKLIST.md         # Panduan lengkap Hari-1 saat PC kantor datang
+│   └── RESTORE.md                # Panduan teruji verifikasi & restore backup
 ├── scripts/
 │   ├── ubuntu-bootstrap.sh       # Provisioning & hardening Ubuntu/Debian 24/7
-│   ├── windows-wsl-prep.ps1      # Persiapan Windows 11 + WSL2
-│   ├── backup.sh                 # Backup harian terkompresi + SHA-256 + pruning
+│   ├── windows-wsl-prep.ps1      # Persiapan Windows 11 + WSL2 (tanpa Docker Desktop)
+│   ├── backup.sh                 # Backup config + Docker volumes + SHA-256 + tar verify
 │   └── healthcheck.sh            # Ringkasan CPU/RAM/Disk/Docker/Tailscale
 ├── docker/
-│   ├── docker-compose.yml        # Stack modular (core, ai, monitoring)
-│   ├── Caddyfile                 # Konfigurasi reverse proxy lokal
+│   ├── docker-compose.yml        # Stack modular (core, ai, monitoring, admin)
+│   ├── Caddyfile                 # Reverse proxy HTTPS subdomain (`tls internal`)
 │   └── .env.example              # Template variabel lingkungan aman
 ├── server_setup/
-│   ├── preflight.py              # Host & port preflight checker
-│   ├── config_audit.py           # Auditor keamanan Docker/.env/SSH + generator secret
+│   ├── preflight.py              # Host, RAM, Docker daemon & port preflight checker
+│   ├── config_audit.py           # Auditor Docker/.env/SSH (`sshd -T`) + generator secret
 │   └── cli.py                    # CLI (`preflight`, `audit`, `generate-env`, `checklist`)
 ├── tests/                        # Unit tests (Python stdlib `unittest`)
-├── .github/workflows/ci.yml      # CI otomatis: unit tests + config audit
+├── .github/
+│   ├── dependabot.yml            # Pembaruan otomatis mingguan compose & GitHub Actions
+│   └── workflows/ci.yml          # unittest + audit + shellcheck + ruff + PSScriptAnalyzer
+├── SECURITY.md
 └── pyproject.toml
 ```
 
@@ -53,7 +57,7 @@ office-pc-server-setup/
 
 ## Quick Start Saat PC Kantor Datang
 
-Lihat panduan lengkapnya di [docs/DAY1_CHECKLIST.md](docs/DAY1_CHECKLIST.md), atau jalankan langkah ringkas ini:
+Lihat panduan lengkapnya di [docs/DAY1_CHECKLIST.md](docs/DAY1_CHECKLIST.md) dan panduan restore di [docs/RESTORE.md](docs/RESTORE.md):
 
 ```bash
 git clone https://github.com/nazaa-arch/office-pc-server-setup.git
@@ -62,21 +66,24 @@ cd office-pc-server-setup
 # 1. Lihat checklist Hari-1
 python3 -m server_setup checklist
 
-# 2. (Ubuntu Server) Jalankan bootstrap & install Tailscale
+# 2. (Ubuntu/Debian Server) Jalankan bootstrap & install Tailscale
 sudo bash scripts/ubuntu-bootstrap.sh --install-tailscale
 
-# 3. Cek kesiapan host & port
+# 3. Cek kesiapan host, RAM, Docker daemon & port
 python3 -m server_setup preflight
 
-# 4. Generate docker/.env dengan secret acak
+# 4. Generate docker/.env (mode 0600) dengan secret acak
 python3 -m server_setup generate-env --output docker/.env
 
-# 5. Audit keamanan konfigurasi
+# 5. Audit keamanan konfigurasi & SSH aktif
 python3 -m server_setup audit --dir docker
+sudo python3 -m server_setup audit --ssh
 
-# 6. Jalankan stack inti (+ opsional --profile ai --profile monitoring)
+# 6. Jalankan stack inti (+ opsional --profile ai --profile monitoring --profile admin)
 docker compose -f docker/docker-compose.yml --profile core up -d
 ```
+
+> **Catatan Akses Layanan Lokal (`127.0.0.1`):** Port yang diikat ke `127.0.0.1` tidak otomatis dapat diakses melalui IP Tailscale (dan sengaja tidak diikat ke `0.0.0.0` karena Docker melewati UFW). Gunakan subdomain Caddy HTTPS (`https://ai.office.local`, `https://status.office.local`), `tailscale serve --bg http://127.0.0.1:<port>`, atau SSH port-forwarding.
 
 ---
 

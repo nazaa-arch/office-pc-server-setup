@@ -6,8 +6,11 @@ on:
   pull_request:
     branches: ["main"]
 
+permissions:
+  contents: read
+
 jobs:
-  test-and-audit:
+  python-and-config:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -16,15 +19,50 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+        run: python -W error::SyntaxWarning -m unittest discover -s tests -v
 
       - name: Audit Docker server configuration
         run: python -m server_setup audit --dir docker
+
+  lint-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: ShellCheck bash scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Validate Docker Compose syntax
+        env:
+          WEBUI_SECRET_KEY: ci-validation-dummy-secret
+        run: docker compose -f docker/docker-compose.yml --profile core --profile ai --profile monitoring --profile admin config -q
+
+      - name: Lint Python with ruff
+        run: |
+          pip install --quiet ruff
+          ruff check server_setup tests
+
+  powershell-lint:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Analyze PowerShell script with PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path scripts/windows-wsl-prep.ps1 -Severity Error,Warning
+          if ($results) {
+            $results | Format-Table -AutoSize
+            exit 1
+          }

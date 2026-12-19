@@ -3,13 +3,21 @@
 # Core stack:       docker compose --profile core up -d
 # + Local AI:       docker compose --profile core --profile ai up -d
 # + Log monitoring: docker compose --profile core --profile monitoring up -d
+# + Portainer UI:   docker compose --profile core --profile admin up -d
+#
+# SECURITY NOTE: Docker modifies iptables directly and bypasses UFW for ports
+# published on 0.0.0.0. Keep admin & internal ports bound to 127.0.0.1 and
+# access them via Caddy HTTPS (tls internal), `tailscale serve`, or SSH tunnel.
 # ==============================================================================
 services:
   caddy:
-    image: caddy:2.8.4-alpine
+    image: caddy:2.9.1-alpine
     container_name: office-caddy
     profiles: ["core"]
     restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
+      - SERVER_HOST=${SERVER_HOST:-office.local}
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
@@ -17,6 +25,11 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     networks:
       - office_net
 
@@ -25,18 +38,29 @@ services:
     container_name: office-uptime-kuma
     profiles: ["core"]
     restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
     ports:
       - "127.0.0.1:${UPTIME_KUMA_PORT:-3001}:3001"
     volumes:
       - uptime_kuma_data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "node extra/healthcheck.js || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
     networks:
       - office_net
 
+  # Optional admin UI: kept out of `core` because docker.sock write access equals host root.
+  # Note: Portainer locks itself if the initial admin account is not created within 5 minutes.
   portainer:
-    image: portainer/portainer-ce:2.21.5-alpine
+    image: portainer/portainer-ce:2.27.3-alpine
     container_name: office-portainer
-    profiles: ["core"]
+    profiles: ["admin"]
     restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
     ports:
       - "127.0.0.1:${PORTAINER_PORT:-9000}:9000"
     volumes:
@@ -45,11 +69,14 @@ services:
     networks:
       - office_net
 
+  # Dozzle is NOT routed via public Caddy; access via `tailscale serve` or SSH tunnel.
   dozzle:
-    image: amir20/dozzle:v8.9.1
+    image: amir20/dozzle:v8.12.6
     container_name: office-dozzle
     profiles: ["monitoring"]
     restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
     ports:
       - "127.0.0.1:${DOZZLE_PORT:-8080}:8080"
     volumes:
@@ -58,29 +85,41 @@ services:
       - office_net
 
   ollama:
-    image: ollama/ollama:0.5.7
+    image: ollama/ollama:0.6.5
     container_name: office-ollama
     profiles: ["ai"]
     restart: unless-stopped
+    mem_limit: ${OLLAMA_MEM_LIMIT:-8g}
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
     ports:
       - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
     networks:
       - office_net
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:v0.5.4
+    image: ghcr.io/open-webui/open-webui:v0.6.5
     container_name: office-open-webui
     profiles: ["ai"]
     restart: unless-stopped
     depends_on:
-      - ollama
+      ollama:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${OPEN_WEBUI_PORT:-3000}:8080"
     environment:
+      - TZ=${TZ:-Asia/Jakarta}
       - OLLAMA_BASE_URL=http://ollama:11434
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:?Set WEBUI_SECRET_KEY in docker/.env}
+      - ENABLE_SIGNUP=${OPEN_WEBUI_ENABLE_SIGNUP:-false}
     volumes:
       - open_webui_data:/app/backend/data
     networks:

@@ -1,18 +1,18 @@
-# Local reverse-proxy routing for the Office PC Server
-# Access via LAN IP or Tailscale MagicDNS (replace .local with your tailnet hostname if desired)
+# Local HTTPS reverse-proxy routing for the Office PC Server.
+# Uses `tls internal` so passwords (Open WebUI / Uptime Kuma) never traverse plaintext HTTP.
+# Uses subdomains (not subpaths) because Uptime Kuma requires root path `/`.
+# Dozzle and Portainer are intentionally NOT exposed here — use `tailscale serve` or SSH tunnel.
 
 :80 {
 	respond /health "office-server-ok" 200
+}
 
-	handle_path /status* {
-		reverse_proxy uptime-kuma:3001
-	}
+ai.{$SERVER_HOST:office.local} {
+	tls internal
+	reverse_proxy open-webui:8080
+}
 
-	handle_path /logs* {
-		reverse_proxy dozzle:8080
-	}
-
-	handle {
-		reverse_proxy open-webui:8080
-	}
+status.{$SERVER_HOST:office.local} {
+	tls internal
+	reverse_proxy uptime-kuma:3001
 }

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server_setup.config_audit import audit_directory, generate_secure_env
+from server_setup.config_audit import audit_active_ssh, audit_directory, generate_secure_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -16,30 +16,83 @@ class TestConfigAudit(unittest.TestCase):
         report = audit_directory(REPO_ROOT / "docker")
         self.assertEqual(report.files_scanned, 1)
         self.assertTrue(report.passed)
-        self.assertEqual(len(report.findings), 0)
+        # Only expected MEDIUM advisory findings are docker.sock mounts on opt-in monitoring/admin profiles
+        for finding in report.findings:
+            self.assertEqual(finding.rule_id, "COMPOSE-004")
+            self.assertEqual(finding.severity, "MEDIUM")
 
-    def test_detects_insecure_compose_env_and_sshd(self) -> None:
+    def test_detects_all_compose_env_and_sshd_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "docker-compose.yml").write_text(
-                "services:\n  app:\n    image: nginx:latest\n    privileged: true\n",
+                "services:\n"
+                "  app:\n"
+                "    image: nginx:latest\n"
+                "    privileged: true\n"
+                "    network_mode: host\n"
+                "    ports:\n"
+                "      - '9000:9000'\n"
+                "    volumes:\n"
+                "      - /var/run/docker.sock:/var/run/docker.sock\n"
+                "    cap_add:\n"
+                "      - SYS_ADMIN\n"
+                "  worker:\n"
+                "    image: alpine:3.21\n"
+                "    restart: unless-stopped\n",
                 encoding="utf-8",
             )
-            (root / ".env").write_text("WEBUI_SECRET_KEY=CHANGE_ME_NOW\n", encoding="utf-8")
+            (root / ".env").write_text(
+                "WEBUI_SECRET_KEY=CHANGE_ME_NOW\n"
+                "API_TOKEN=\n"
+                "REAL_KEY=secret_real_token_9f8e7d6c5b4a\n",
+                encoding="utf-8",
+            )
             (root / "sshd_config").write_text(
-                "PermitRootLogin yes\nPasswordAuthentication yes\n",
+                "PermitRootLogin yes\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\n",
                 encoding="utf-8",
             )
             report = audit_directory(root)
             self.assertEqual(report.files_scanned, 3)
             self.assertFalse(report.passed)
             rule_ids = {f.rule_id for f in report.findings}
-            self.assertIn("COMPOSE-001", rule_ids)
-            self.assertIn("COMPOSE-002", rule_ids)
-            self.assertIn("COMPOSE-003", rule_ids)
-            self.assertIn("ENV-001", rule_ids)
-            self.assertIn("SSH-001", rule_ids)
-            self.assertIn("SSH-002", rule_ids)
+            for expected in (
+                "COMPOSE-001",
+                "COMPOSE-002",
+                "COMPOSE-003",
+                "COMPOSE-004",
+                "COMPOSE-005",
+                "COMPOSE-006",
+                "COMPOSE-007",
+                "ENV-001",
+                "ENV-002",
+                "SSH-001",
+                "SSH-002",
+                "SSH-003",
+            ):
+                self.assertIn(expected, rule_ids)
+
+            # Ensure REAL_KEY starting with "secret_" did NOT trigger false positive
+            env_msgs = " ".join(f.message for f in report.findings if f.rule_id.startswith("ENV-"))
+            self.assertNotIn("REAL_KEY", env_msgs)
+
+    def test_audit_active_ssh_catches_cloud_init_override(self) -> None:
+        bad_sshd_t = (
+            "permitrootlogin yes\n"
+            "passwordauthentication yes\n"
+            "kbdinteractiveauthentication no\n"
+        )
+        bad_report = audit_active_ssh(sshd_t_output=bad_sshd_t)
+        self.assertFalse(bad_report.passed)
+        self.assertEqual({f.rule_id for f in bad_report.findings}, {"SSH-001", "SSH-002"})
+
+        good_sshd_t = (
+            "permitrootlogin no\n"
+            "passwordauthentication no\n"
+            "kbdinteractiveauthentication no\n"
+        )
+        good_report = audit_active_ssh(sshd_t_output=good_sshd_t)
+        self.assertTrue(good_report.passed)
+        self.assertEqual(len(good_report.findings), 0)
 
     def test_generate_secure_env_replaces_placeholders(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,11 +103,9 @@ class TestConfigAudit(unittest.TestCase):
             self.assertNotIn("CHANGE_ME", content)
             self.assertIn("WEBUI_SECRET_KEY=", content)
 
-            # Auditing generated .env should pass cleanly
             report = audit_directory(tmp)
             self.assertTrue(report.passed)
 
-            # Refuses overwrite without overwrite=True
             with self.assertRaises(FileExistsError):
                 generate_secure_env(REPO_ROOT / "docker" / ".env.example", dst, overwrite=False)
 
