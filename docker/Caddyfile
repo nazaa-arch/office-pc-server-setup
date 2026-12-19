@@ -1,0 +1,18 @@
+# Local reverse-proxy routing for the Office PC Server
+# Access via LAN IP or Tailscale MagicDNS (replace .local with your tailnet hostname if desired)
+
+:80 {
+	respond /health "office-server-ok" 200
+
+	handle_path /status* {
+		reverse_proxy uptime-kuma:3001
+	}
+
+	handle_path /logs* {
+		reverse_proxy dozzle:8080
+	}
+
+	handle {
+		reverse_proxy open-webui:8080
+	}
+}

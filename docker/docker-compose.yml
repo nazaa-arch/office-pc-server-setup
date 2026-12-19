@@ -1,0 +1,99 @@
+# ==============================================================================
+# Office PC Self-Hosted Server Stack (Modular Profiles)
+# Core stack:       docker compose --profile core up -d
+# + Local AI:       docker compose --profile core --profile ai up -d
+# + Log monitoring: docker compose --profile core --profile monitoring up -d
+# ==============================================================================
+services:
+  caddy:
+    image: caddy:2.8.4-alpine
+    container_name: office-caddy
+    profiles: ["core"]
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - office_net
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1.23.16
+    container_name: office-uptime-kuma
+    profiles: ["core"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${UPTIME_KUMA_PORT:-3001}:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+    networks:
+      - office_net
+
+  portainer:
+    image: portainer/portainer-ce:2.21.5-alpine
+    container_name: office-portainer
+    profiles: ["core"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORTAINER_PORT:-9000}:9000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    networks:
+      - office_net
+
+  dozzle:
+    image: amir20/dozzle:v8.9.1
+    container_name: office-dozzle
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${DOZZLE_PORT:-8080}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - office_net
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    container_name: office-ollama
+    profiles: ["ai"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - office_net
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.5.4
+    container_name: office-open-webui
+    profiles: ["ai"]
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    ports:
+      - "127.0.0.1:${OPEN_WEBUI_PORT:-3000}:8080"
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:?Set WEBUI_SECRET_KEY in docker/.env}
+    volumes:
+      - open_webui_data:/app/backend/data
+    networks:
+      - office_net
+
+networks:
+  office_net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  uptime_kuma_data:
+  portainer_data:
+  ollama_data:
+  open_webui_data:

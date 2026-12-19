@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "office-pc-server-setup"
+version = "0.1.0"
+description = "Ready-to-use server provisioning scripts, Docker Compose self-hosted stack, security hardening, and Python preflight/audit CLI for turning a new office PC into a reliable 24/7 local server."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Muhammad Naza Firmansyah" }]
+dependencies = []
+
+[project.scripts]
+office-server = "server_setup.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["server_setup*"]
