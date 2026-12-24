@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "office-pc-server-setup"
-version = "0.3.0"
+version = "0.4.0"
 description = "Ready-to-use server provisioning scripts, Docker Compose self-hosted stack, security hardening, and Python preflight/audit CLI for turning a new office PC into a reliable 24/7 local server."
 readme = "README.md"
 requires-python = ">=3.10"

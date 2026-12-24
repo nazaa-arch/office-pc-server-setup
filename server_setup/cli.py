@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .config_audit import audit_active_ssh, audit_directory, audit_watchdog_and_logs, generate_secure_env
 from .preflight import run_preflight
+from .security_guard import create_fim_baseline, scan_directory, verify_fim_baseline
 
 
 def _load_checklist_text() -> str:
@@ -78,6 +79,26 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--force", action="store_true", help="Overwrite existing .env file")
 
     sub.add_parser("checklist", help="Print docs/DAY1_CHECKLIST.md (Bahasa Indonesia).")
+
+    grd = sub.add_parser("guard", help="Malware/virus scanner, File Integrity Monitor (FIM), & auto-quarantine.")
+    grd_sub = grd.add_subparsers(dest="guard_cmd", required=True)
+
+    gscan = grd_sub.add_parser("scan", help="Scan a directory for malware, cryptominers, reverse shells, & sabotage.")
+    gscan.add_argument("--dir", default=".", help="Directory or file to scan")
+    gscan.add_argument("--no-clamav", action="store_true", help="Skip ClamAV binary even if installed")
+    gscan.add_argument("--temp-elf", action="store_true", help="Flag ELF binaries inside temp/world-writable dirs")
+    gscan.add_argument("--quarantine", default=None, help="Move malicious files into this locked quarantine directory")
+    gscan.add_argument("--json", action="store_true", help="Output scan report as JSON")
+
+    gfim_init = grd_sub.add_parser("fim-init", help="Create SHA-256 File Integrity Monitoring baseline.")
+    gfim_init.add_argument("--baseline", required=True, help="Output JSON baseline path")
+    gfim_init.add_argument("--paths", nargs="+", required=True, help="Files or directories to monitor")
+    gfim_init.add_argument("--json", action="store_true", help="Output baseline summary as JSON")
+
+    gfim_ver = grd_sub.add_parser("fim-verify", help="Verify filesystem against a saved SHA-256 FIM baseline.")
+    gfim_ver.add_argument("--baseline", required=True, help="Saved JSON baseline path")
+    gfim_ver.add_argument("--json", action="store_true", help="Output verification result as JSON")
+
     return parser
 
 
@@ -166,5 +187,57 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(f"Generated secure environment file at {out} (mode 0600 on Unix; never commit to Git).")
         return 0
+
+    if args.command == "guard":
+        if args.guard_cmd == "scan":
+            report = scan_directory(
+                args.dir,
+                use_clamav=not args.no_clamav,
+                flag_temp_elf=args.temp_elf,
+                quarantine_dir=args.quarantine,
+            )
+            if args.json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                status = "CLEAN" if report.passed else "THREATS_FOUND"
+                print(
+                    f"Security Guard [{status}] — scanned {report.files_scanned} file(s) "
+                    f"(clamav={'on' if report.clamav_used else 'off'})"
+                )
+                for f in report.findings:
+                    print(f"  [{f.severity}] {f.rule_id} ({f.category}) {f.target}: {f.message}")
+                for qpath in report.quarantined:
+                    print(f"  [QUARANTINED] {qpath}")
+            return 0 if report.passed else 1
+
+        if args.guard_cmd == "fim-init":
+            res = create_fim_baseline(args.paths, args.baseline)
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"FIM baseline saved to {args.baseline} ({res['file_count']} files indexed).")
+            return 0
+
+        if args.guard_cmd == "fim-verify":
+            try:
+                res = verify_fim_baseline(args.baseline)
+            except FileNotFoundError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                status = "INTACT" if res["passed"] else "TAMPERING_DETECTED"
+                print(
+                    f"FIM Verify [{status}] — baseline={res['baseline_count']} "
+                    f"modified={len(res['modified'])} deleted={len(res['deleted'])} added={len(res['added'])}"
+                )
+                for m in res["modified"]:
+                    print(f"  [MODIFIED] {m['file']}")
+                for d in res["deleted"]:
+                    print(f"  [DELETED]  {d}")
+                for a in res["added"]:
+                    print(f"  [ADDED]    {a}")
+            return 0 if res["passed"] else 1
 
     return 1

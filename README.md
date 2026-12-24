@@ -103,3 +103,15 @@ python -m unittest discover -s tests -v
 ## License
 
 MIT License — Copyright (c) 2026 Muhammad Naza Firmansyah. See [LICENSE](LICENSE).
+
+
+---
+
+## Auto-Update GitHub & Pertahanan Antivirus / Anti-Sabotase (`v0.4.0`)
+
+- **Auto-Check & Auto-Test GitHub Updater (`scripts/github-auto-updater.sh`, [docs/AUTO_UPDATE_GITHUB.md](docs/AUTO_UPDATE_GITHUB.md))**:
+  - Memeriksa pembaruan repo GitHub secara terjadwal (`systemd timer` mingguan), menjalankan tes otomatis sebelum restart, dan **otomatis rollback** bila tes gagal.
+- **Expert Antivirus, File Integrity Monitor (FIM), & Active Intrusion Guard (`server_setup/security_guard.py`, `scripts/security-guard.sh`, [docs/SECURITY_DEFENSE.md](docs/SECURITY_DEFENSE.md))**:
+  - `office-server guard scan --dir /opt --quarantine /var/quarantine/office-server`: deteksi cryptominer, reverse shell, webshell, dropper, `LD_PRELOAD`, wiper sabotase, binary ELF di `/tmp`, + integrasi ClamAV + karantina otomatis beserta bukti forensik JSON.
+  - `office-server guard fim-init` & `fim-verify`: deteksi perubahan/penambahan/penghapusan ilegal pada file konfigurasi sistem & kunci SSH (anti-sabotase internal).
+  - `sudo bash scripts/security-guard.sh lock-usb`: kunci port USB storage untuk mencegah malware fisik via flashdisk.
