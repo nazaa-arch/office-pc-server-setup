@@ -87,6 +87,8 @@ def _parse_compose_services_fallback(path: Path) -> dict[str, dict[str, Any]]:
     in_services = False
     current_svc: str | None = None
     current_list_key: str | None = None
+    in_logging = False
+    in_logging_options = False
 
     for idx, raw in enumerate(lines, start=1):
         stripped = raw.strip()
@@ -97,6 +99,8 @@ def _parse_compose_services_fallback(path: Path) -> dict[str, dict[str, Any]]:
             in_services = stripped == "services:"
             current_svc = None
             current_list_key = None
+            in_logging = False
+            in_logging_options = False
             continue
         if not in_services:
             continue
@@ -112,14 +116,19 @@ def _parse_compose_services_fallback(path: Path) -> dict[str, dict[str, Any]]:
                 "ports": [],
                 "volumes": [],
                 "cap_add": [],
+                "logging": {},
             }
             current_list_key = None
+            in_logging = False
+            in_logging_options = False
             continue
         if current_svc is None:
             continue
         svc = services[current_svc]
         if indent == 4:
             current_list_key = None
+            in_logging = False
+            in_logging_options = False
             if ":" in stripped:
                 key, val = stripped.split(":", 1)
                 key = key.strip()
@@ -137,6 +146,21 @@ def _parse_compose_services_fallback(path: Path) -> dict[str, dict[str, Any]]:
                     svc["profiles"] = [p.strip().strip("'\"") for p in inner.split(",") if p.strip()]
                 elif key in {"ports", "volumes", "cap_add", "profiles"} and not val:
                     current_list_key = key
+                elif key == "logging" and not val:
+                    in_logging = True
+                    svc["logging"] = {"driver": None, "options": {}}
+        elif indent == 6 and in_logging and ":" in stripped:
+            in_logging_options = False
+            lkey, lval = stripped.split(":", 1)
+            lkey = lkey.strip()
+            lval = lval.strip().strip("'\"")
+            if lkey == "driver":
+                svc["logging"]["driver"] = lval
+            elif lkey == "options" and not lval:
+                in_logging_options = True
+        elif indent >= 8 and in_logging and in_logging_options and ":" in stripped:
+            okey, oval = stripped.split(":", 1)
+            svc["logging"]["options"][okey.strip()] = oval.strip().strip("'\"")
         elif indent >= 6 and stripped.startswith("- ") and current_list_key:
             item = stripped[2:].strip().strip("'\"")
             svc[current_list_key].append(item)
@@ -287,6 +311,23 @@ def audit_compose_file(path: Path, use_docker_cli: bool = False) -> list[AuditFi
                         remediation="Remove broad capabilities (`SYS_ADMIN`/`NET_ADMIN`/`ALL`) unless strictly required.",
                     )
                 )
+
+        logging_cfg = svc.get("logging") if isinstance(svc.get("logging"), dict) else {}
+        log_driver = str(logging_cfg.get("driver") or "json-file").lower()
+        log_opts = logging_cfg.get("options") if isinstance(logging_cfg.get("options"), dict) else {}
+        if log_driver in {"json-file", "local", ""} and not (
+            "max-size" in log_opts and "max-file" in log_opts
+        ):
+            findings.append(
+                AuditFinding(
+                    rule_id="COMPOSE-008",
+                    severity="LOW",
+                    file=str(path),
+                    line=line,
+                    message=f"Service '{svc_name}' has no explicit log rotation (`max-size`/`max-file`).",
+                    remediation="Add `logging: {driver: json-file, options: {max-size: '10m', max-file: '3'}}` so 24/7 logs never fill the disk.",
+                )
+            )
 
     return findings
 
@@ -476,6 +517,120 @@ def audit_directory(target_dir: str | Path, use_docker_cli: bool = False) -> Aud
 
     return AuditReport(
         target_dir=str(root),
+        files_scanned=files_scanned,
+        findings=tuple(findings),
+    )
+
+
+def audit_watchdog_and_logs(
+    daemon_json_path: str | Path = "/etc/docker/daemon.json",
+    watchdog_script: str | Path | None = None,
+    journald_conf_dir: str | Path = "/etc/systemd/journald.conf.d",
+    systemd_timer_path: str | Path = "/etc/systemd/system/office-watchdog.timer",
+) -> AuditReport:
+    """Audit host-level Docker log rotation, journald disk cap, and 24/7 watchdog timer setup."""
+    findings: list[AuditFinding] = []
+    files_scanned = 0
+
+    daemon_path = Path(daemon_json_path)
+    if daemon_path.is_file():
+        files_scanned += 1
+        try:
+            cfg = json.loads(daemon_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            findings.append(
+                AuditFinding(
+                    rule_id="LOG-001",
+                    severity="HIGH",
+                    file=str(daemon_path),
+                    line=1,
+                    message=f"Invalid Docker daemon JSON config: {exc}",
+                    remediation="Fix JSON syntax in `/etc/docker/daemon.json` and restart Docker.",
+                )
+            )
+            cfg = {}
+        if isinstance(cfg, dict):
+            log_opts = cfg.get("log-opts") if isinstance(cfg.get("log-opts"), dict) else {}
+            if not (log_opts.get("max-size") and log_opts.get("max-file")):
+                findings.append(
+                    AuditFinding(
+                        rule_id="LOG-002",
+                        severity="MEDIUM",
+                        file=str(daemon_path),
+                        line=1,
+                        message="Docker daemon `/etc/docker/daemon.json` is missing `log-opts.max-size` / `max-file`.",
+                        remediation='Configure `"log-driver": "json-file"` with `"log-opts": {"max-size": "10m", "max-file": "3"}`.',
+                    )
+                )
+    else:
+        findings.append(
+            AuditFinding(
+                rule_id="LOG-001",
+                severity="MEDIUM",
+                file=str(daemon_path),
+                line=1,
+                message=f"Docker daemon log-rotation config not found at {daemon_path}.",
+                remediation="Run `scripts/ubuntu-bootstrap.sh` or create `/etc/docker/daemon.json` with `max-size` and `max-file`.",
+            )
+        )
+
+    j_dir = Path(journald_conf_dir)
+    journald_capped = False
+    if j_dir.is_dir():
+        for conf in sorted(j_dir.glob("*.conf")):
+            files_scanned += 1
+            text = conf.read_text(encoding="utf-8", errors="ignore")
+            if re.search(r"^\s*SystemMaxUse\s*=\s*\S+", text, re.MULTILINE):
+                journald_capped = True
+                break
+    if not journald_capped:
+        findings.append(
+            AuditFinding(
+                rule_id="LOG-003",
+                severity="LOW",
+                file=str(j_dir),
+                line=1,
+                message="No `SystemMaxUse=` cap found in systemd journald drop-in configs.",
+                remediation="Create `/etc/systemd/journald.conf.d/00-office-server.conf` with `SystemMaxUse=500M` (see docs/SYSTEMD_WATCHDOG.md).",
+            )
+        )
+
+    script_path = (
+        Path(watchdog_script)
+        if watchdog_script is not None
+        else Path(__file__).resolve().parent.parent / "scripts" / "watchdog.sh"
+    )
+    if script_path.is_file():
+        files_scanned += 1
+    else:
+        findings.append(
+            AuditFinding(
+                rule_id="WATCHDOG-001",
+                severity="HIGH",
+                file=str(script_path),
+                line=1,
+                message=f"Watchdog script not found at {script_path}.",
+                remediation="Ensure `scripts/watchdog.sh` is present and executable (`chmod +x scripts/watchdog.sh`).",
+            )
+        )
+
+    timer_path = Path(systemd_timer_path)
+    if timer_path.is_file():
+        files_scanned += 1
+    else:
+        findings.append(
+            AuditFinding(
+                rule_id="WATCHDOG-002",
+                severity="MEDIUM",
+                file=str(timer_path),
+                line=1,
+                message=f"Systemd watchdog timer not installed at {timer_path}.",
+                remediation="Install `office-watchdog.service` & `office-watchdog.timer` per `docs/SYSTEMD_WATCHDOG.md`.",
+            )
+        )
+
+    return AuditReport(
+        target_dir="watchdog+logs",
         files_scanned=files_scanned,
         findings=tuple(findings),
     )

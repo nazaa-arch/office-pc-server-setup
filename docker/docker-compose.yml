@@ -2,6 +2,7 @@
 # Office PC Self-Hosted Server Stack (Modular Profiles)
 # Core stack:       docker compose --profile core up -d
 # + Local AI:       docker compose --profile core --profile ai up -d
+# + Edge Media:     docker compose --profile core --profile edge-media up -d
 # + Log monitoring: docker compose --profile core --profile monitoring up -d
 # + Portainer UI:   docker compose --profile core --profile admin up -d
 #
@@ -15,6 +16,11 @@ services:
     container_name: office-caddy
     profiles: ["core"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - TZ=${TZ:-Asia/Jakarta}
       - SERVER_HOST=${SERVER_HOST:-office.home.arpa}
@@ -39,6 +45,11 @@ services:
     container_name: office-uptime-kuma
     profiles: ["core"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - TZ=${TZ:-Asia/Jakarta}
     ports:
@@ -56,6 +67,11 @@ services:
     container_name: office-portainer
     profiles: ["admin"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - TZ=${TZ:-Asia/Jakarta}
     ports:
@@ -72,6 +88,11 @@ services:
     container_name: office-dozzle
     profiles: ["monitoring"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - TZ=${TZ:-Asia/Jakarta}
     ports:
@@ -87,6 +108,11 @@ services:
     profiles: ["ai"]
     restart: unless-stopped
     mem_limit: ${OLLAMA_MEM_LIMIT:-8g}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - TZ=${TZ:-Asia/Jakarta}
     ports:
@@ -107,6 +133,11 @@ services:
     container_name: office-open-webui
     profiles: ["ai"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       ollama:
         condition: service_healthy
@@ -122,6 +153,35 @@ services:
     networks:
       - office_net
 
+  # Optional 24/7 Edge Media / CCTV & Audio Bridge router (RTSP / HLS / WebRTC).
+  # Pair with `scripts/watchdog.sh` + `docs/SYSTEMD_WATCHDOG.md` for ring-buffer pruning.
+  mediamtx:
+    image: bluenviron/mediamtx:1.12.2
+    container_name: office-mediamtx
+    profiles: ["edge-media"]
+    restart: unless-stopped
+    mem_limit: ${MEDIAMTX_MEM_LIMIT:-512m}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - TZ=${TZ:-Asia/Jakarta}
+      - MTX_API=yes
+      - MTX_APIADDRESS=0.0.0.0:9997
+      - MTX_RTSPADDRESS=:8554
+      - MTX_HLSADDRESS=:8888
+      - MTX_WEBRTC=no
+    ports:
+      - "127.0.0.1:${MEDIAMTX_RTSP_PORT:-8554}:8554"
+      - "127.0.0.1:${MEDIAMTX_HLS_PORT:-8888}:8888"
+      - "127.0.0.1:${MEDIAMTX_API_PORT:-9997}:9997"
+    volumes:
+      - edge_media_recordings:/recordings
+    networks:
+      - office_net
+
 networks:
   office_net:
     driver: bridge
@@ -133,3 +193,4 @@ volumes:
   portainer_data:
   ollama_data:
   open_webui_data:
+  edge_media_recordings:

@@ -2,6 +2,19 @@
 
 All notable changes to **office-pc-server-setup** are documented in this file.
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **24/7 Edge Media / CCTV & Watchdog Stack:**
+  - Added optional `--profile edge-media` (`mediamtx` RTSP/HLS router bound to `127.0.0.1` with memory limit and log rotation) to `docker/docker-compose.yml` and `docker/.env.example`.
+  - Added explicit `json-file` log rotation (`max-size: "10m"`, `max-file: "3"`) to all Compose services.
+  - Added `scripts/watchdog.sh` (LF endings, executable, ShellCheck-clean) for auto-recovering unhealthy/stopped Docker containers, host systemd units, HTTP health endpoints, and FIFO disk ring-buffer pruning of CCTV motion clips/recordings.
+  - Added `docs/SYSTEMD_WATCHDOG.md` with production `office-watchdog.service`, `office-watchdog.timer`, host-native audio-bridge/Studio AI service template, and `journald` disk-cap configuration.
+- **Upgraded Preflight & Audit CLI (`server_setup/`):**
+  - Added `--min-disk-gb` (preserving `--min-gb` alias), `--max-disk-pct`, disk headroom reporting (`disk_used_pct`, `disk_headroom_gb`), and graceful NVIDIA GPU/VRAM detection (`nvidia-smi`, `--min-vram-gb`, `--skip-gpu`) to `preflight`.
+  - Added `COMPOSE-008` (per-service container log rotation audit) and `audit --watchdog` (`audit_watchdog_and_logs` checking `/etc/docker/daemon.json`, `journald` `SystemMaxUse=`, `scripts/watchdog.sh`, and `office-watchdog.timer`).
+- **Power-Outage Auto-Boot & UPS Runbook:** Added `docs/POWER_RESILIENCE.md` covering BIOS "Restore on AC Power Loss", NUT (`usbhid-ups`) and `apcupsd` graceful shutdown, and cold-reboot recovery verification.
+
 ## [0.2.1] - 2026-12-19
 
 ### Fixed

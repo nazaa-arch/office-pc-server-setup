@@ -41,6 +41,17 @@ class DockerStatus:
 
 
 @dataclass(frozen=True)
+class GpuStatus:
+    available: bool
+    vendor: str | None = None
+    name: str | None = None
+    vram_total_gb: float | None = None
+    vram_free_gb: float | None = None
+    driver_version: str | None = None
+    gpu_count: int = 0
+
+
+@dataclass(frozen=True)
 class PreflightReport:
     hostname: str
     os_name: str
@@ -53,8 +64,11 @@ class PreflightReport:
     disk_path: str
     disk_total_gb: float
     disk_free_gb: float
+    disk_used_pct: float
+    disk_headroom_gb: float
     disk_ok: bool
     docker: DockerStatus
+    gpu: GpuStatus
     tools: tuple[ToolStatus, ...]
     ports: tuple[PortStatus, ...]
     readiness_score: int
@@ -160,20 +174,80 @@ def check_docker_runtime() -> DockerStatus:
     return DockerStatus(compose_ok, compose_ver, daemon_ok, server_ver)
 
 
+def check_gpu_status() -> GpuStatus:
+    """Gracefully detect NVIDIA GPU and VRAM via `nvidia-smi` for local AI/Whisper/Ollama."""
+    if shutil.which("nvidia-smi") is None:
+        return GpuStatus(available=False)
+
+    try:
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,memory.free,driver_version",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return GpuStatus(available=False)
+
+        lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+        if not lines:
+            return GpuStatus(available=False)
+
+        names: list[str] = []
+        total_mib = 0.0
+        free_mib = 0.0
+        driver_ver: str | None = None
+
+        for ln in lines:
+            parts = [p.strip() for p in ln.split(",")]
+            if len(parts) < 4:
+                continue
+            names.append(parts[0])
+            total_mib += float(parts[1])
+            free_mib += float(parts[2])
+            if driver_ver is None:
+                driver_ver = parts[3]
+
+        if not names:
+            return GpuStatus(available=False)
+
+        return GpuStatus(
+            available=True,
+            vendor="NVIDIA",
+            name=names[0] if len(names) == 1 else f"{names[0]} (+{len(names) - 1} more)",
+            vram_total_gb=round(total_mib / 1024.0, 2),
+            vram_free_gb=round(free_mib / 1024.0, 2),
+            driver_version=driver_ver,
+            gpu_count=len(names),
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return GpuStatus(available=False)
+
+
 def run_preflight(
     disk_path: str | Path = ".",
     min_free_gb: float = 20.0,
     min_ram_gb: float = 8.0,
+    max_disk_pct: float = 85.0,
+    min_vram_gb: float = 0.0,
     ports: Sequence[int] = DEFAULT_SERVER_PORTS,
     tools: Sequence[str] = DEFAULT_REQUIRED_TOOLS,
     check_ports: bool = True,
     check_docker: bool = True,
+    check_gpu: bool = True,
 ) -> PreflightReport:
-    """Inspect host hardware, RAM, binaries, Docker runtime, disk space, and port status."""
+    """Inspect host hardware, RAM, GPU VRAM, binaries, Docker runtime, disk headroom, and port status."""
     resolved_disk = Path(disk_path).resolve()
     usage = shutil.disk_usage(resolved_disk)
     total_gb = round(usage.total / (1024**3), 2)
     free_gb = round(usage.free / (1024**3), 2)
+    used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
+    headroom_gb = round(free_gb - min_free_gb, 2)
     disk_ok = free_gb >= min_free_gb
 
     ram_gb = get_total_ram_gb()
@@ -184,17 +258,31 @@ def run_preflight(
         for t in tools
     )
     docker_status = check_docker_runtime() if check_docker else DockerStatus(False, None, False, None)
+    gpu_status = check_gpu_status() if check_gpu else GpuStatus(available=False)
     port_statuses = tuple(check_port_status(p) for p in ports) if check_ports else ()
 
     recommendations: list[str] = []
     if not disk_ok:
         recommendations.append(
-            f"Free disk space ({free_gb} GB) is below recommended {min_free_gb} GB for Docker images & LLM models."
+            f"Free disk space ({free_gb} GB) is below recommended {min_free_gb} GB for Docker images, CCTV clips & LLM models."
+        )
+    if used_pct >= max_disk_pct:
+        recommendations.append(
+            f"Disk usage ({used_pct}%) meets/exceeds {max_disk_pct}% retention threshold; enable ring-buffer pruning via scripts/watchdog.sh."
         )
     if ram_gb is not None and not ram_ok:
         recommendations.append(
             f"System RAM ({ram_gb} GB) is below recommended {min_ram_gb} GB for running Ollama local LLMs."
         )
+    if min_vram_gb > 0:
+        if not gpu_status.available:
+            recommendations.append(
+                f"No NVIDIA GPU detected via `nvidia-smi` (requested >= {min_vram_gb} GB VRAM for local AI/Whisper/Ollama)."
+            )
+        elif gpu_status.vram_total_gb is not None and gpu_status.vram_total_gb < min_vram_gb:
+            recommendations.append(
+                f"GPU VRAM ({gpu_status.vram_total_gb} GB) is below requested {min_vram_gb} GB; use smaller quantized models."
+            )
     for ts in tool_statuses:
         if not ts.installed:
             recommendations.append(
@@ -252,8 +340,11 @@ def run_preflight(
         disk_path=str(resolved_disk),
         disk_total_gb=total_gb,
         disk_free_gb=free_gb,
+        disk_used_pct=used_pct,
+        disk_headroom_gb=headroom_gb,
         disk_ok=disk_ok,
         docker=docker_status,
+        gpu=gpu_status,
         tools=tool_statuses,
         ports=port_statuses,
         readiness_score=min(100, max(0, score)),

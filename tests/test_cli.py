@@ -31,15 +31,38 @@ class TestCLI(unittest.TestCase):
     def test_preflight_json_and_min_score_exit_code(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = main(["preflight", "--skip-ports", "--skip-docker", "--min-score", "0", "--json"])
+            rc = main(
+                [
+                    "preflight",
+                    "--min-disk-gb",
+                    "0.01",
+                    "--skip-ports",
+                    "--skip-docker",
+                    "--skip-gpu",
+                    "--min-score",
+                    "0",
+                    "--json",
+                ]
+            )
         self.assertEqual(rc, 0)
         data = json.loads(buf.getvalue())
         self.assertIn("readiness_score", data)
+        self.assertIn("disk_used_pct", data)
+        self.assertIn("disk_headroom_gb", data)
+        self.assertIn("gpu", data)
 
         buf_fail = io.StringIO()
         with redirect_stdout(buf_fail):
-            rc_fail = main(["preflight", "--skip-ports", "--skip-docker", "--min-score", "101", "--json"])
+            rc_fail = main(["preflight", "--skip-ports", "--skip-docker", "--skip-gpu", "--min-score", "101", "--json"])
         self.assertEqual(rc_fail, 1)
+
+    def test_audit_watchdog_cli_json(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            main(["audit", "--watchdog", "--json"])
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["target_dir"], "watchdog+logs")
+        self.assertIn("findings", data)
 
     def test_audit_and_generate_env_cli(self) -> None:
         buf = io.StringIO()

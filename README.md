@@ -11,16 +11,17 @@ Paket persiapan siap pakai untuk mengubah **PC kantor baru** menjadi **server lo
 - **Bootstrap Otomatis Ubuntu/Debian & Windows/WSL2 (`scripts/`):**
   - `ubuntu-bootstrap.sh`: Mendukung **Ubuntu & Debian** (`$ID` dari `/etc/os-release`), update non-interaktif (`--force-confold`), konfigurasi otomatis `unattended-upgrades`, zona waktu `Asia/Jakarta`, matikan *sleep/suspend*, Docker Engine + rotasi log (`10m × 3` di `/etc/docker/daemon.json`), UFW + Fail2ban, SSH hardening `00-office-server-hardening.conf` (menang atas `50-cloud-init.conf` + validasi aman `if sshd -t`), dan opsi Tailscale.
   - `windows-wsl-prep.ps1`: Persiapan Windows 11 Pro tanpa Docker Desktop (menggunakan **Docker Engine native di WSL2** + `vmIdleTimeout=-1` + `networkingMode=mirrored` + Scheduled Task boot otomatis + jam aktif Windows Update).
-  - `backup.sh` & `healthcheck.sh`: Backup **config + Docker named volumes** dengan `umask 077`, pause container SQLite sementara demi konsistensi data, verifikasi nyata (`tar -tzf` + `sha256sum -c`), dan pruning retensi otomatis.
+  - `backup.sh`, `healthcheck.sh`, & `watchdog.sh`: Backup **config + Docker named volumes** dengan `umask 077`, pause container SQLite sementara demi konsistensi data, verifikasi nyata (`tar -tzf` + `sha256sum -c`), serta **watchdog 24/7 + ring-buffer pruner** (`scripts/watchdog.sh`) untuk auto-recovery container/unit systemd dan pemangkasan otomatis klip rekaman CCTV agar disk tidak pernah penuh.
 - **Modular Docker Compose Stack (`docker/`):**
-  - `--profile core`: **Caddy** (HTTPS `tls internal` via subdomain `ai.*` & `status.*`), **Uptime Kuma** (dengan healthcheck).
+  - `--profile core`: **Caddy** (HTTPS `tls internal` via subdomain `ai.*` & `status.*`, HTTP/3 UDP 443), **Uptime Kuma** (built-in v2 healthcheck).
   - `--profile ai`: **Ollama** (`mem_limit` + healthcheck) + **Open WebUI** (`condition: service_healthy`, `ENABLE_SIGNUP=false` default).
+  - `--profile edge-media`: **MediaMTX** (router RTSP/HLS ringan untuk CCTV motion recording & audio bridge, terikat `127.0.0.1` dengan batas memori & rotasi log).
   - `--profile monitoring`: **Dozzle** (log viewer lokal, tidak diekspos ke LAN).
   - `--profile admin`: **Portainer** (opsional terpisah karena akses `docker.sock` setara root).
 - **Zero-Dependency Python CLI (`server_setup/`):**
-  - `preflight`: Cek OS, CPU, **RAM** (penting untuk Ollama), ruang disk, binary, `docker compose version`, konektivitas daemon Docker, dan status port (membedakan `EACCES` *privileged* vs `EADDRINUSE`), dengan exit code non-0 jika skor di bawah `--min-score`.
+  - `preflight`: Cek OS, CPU, **RAM**, **NVIDIA GPU VRAM** (`nvidia-smi` opsional untuk Ollama/Whisper/Studio AI), **disk headroom & retensi** (`--min-disk-gb`, `--max-disk-pct`), binary, `docker compose version`, konektivitas daemon Docker, dan status port (`EACCES` *privileged* vs `EADDRINUSE`), dengan exit code non-0 jika skor di bawah `--min-score`.
   - `generate-env`: Membuat `docker/.env` (izin `0600`) dengan secret acak kriptografis.
-  - `audit`: Audit statis/Docker Compose (`docker compose config --format json` atau parser YAML bawaan) untuk 7 aturan keamanan (`COMPOSE-001`–`007`), `.env` (mendeteksi nilai kosong & placeholder), serta **`audit --ssh`** yang membaca konfigurasi efektif langsung dari `sshd -T`.
+  - `audit`: Audit statis/Docker Compose (`docker compose config --format json` atau parser YAML bawaan) untuk 8 aturan keamanan & stabilitas (`COMPOSE-001`–`008` termasuk rotasi log), `.env`, **`audit --ssh`** (`sshd -T`), serta **`audit --watchdog`** (cek rotasi log Docker daemon, batas `journald`, dan timer watchdog).
   - `checklist`: Menampilkan [docs/DAY1_CHECKLIST.md](docs/DAY1_CHECKLIST.md) (satu sumber kebenaran).
 
 ---
@@ -31,14 +32,17 @@ Paket persiapan siap pakai untuk mengubah **PC kantor baru** menjadi **server lo
 office-pc-server-setup/
 ├── docs/
 │   ├── DAY1_CHECKLIST.md         # Panduan lengkap Hari-1 saat PC kantor datang
-│   └── RESTORE.md                # Panduan teruji verifikasi & restore backup
+│   ├── POWER_RESILIENCE.md       # BIOS AC Power On, UPS NUT/apcupsd & cold-boot test
+│   ├── RESTORE.md                # Panduan teruji verifikasi & restore backup
+│   └── SYSTEMD_WATCHDOG.md       # Systemd watchdog timer, audio bridge & ring-buffer pruning
 ├── scripts/
 │   ├── ubuntu-bootstrap.sh       # Provisioning & hardening Ubuntu/Debian 24/7
 │   ├── windows-wsl-prep.ps1      # Persiapan Windows 11 + WSL2 (tanpa Docker Desktop)
 │   ├── backup.sh                 # Backup config + Docker volumes + SHA-256 + tar verify
-│   └── healthcheck.sh            # Ringkasan CPU/RAM/Disk/Docker/Tailscale
+│   ├── healthcheck.sh            # Ringkasan CPU/RAM/Disk/Docker/Tailscale
+│   └── watchdog.sh               # Auto-recovery container/systemd + ring-buffer pruner
 ├── docker/
-│   ├── docker-compose.yml        # Stack modular (core, ai, monitoring, admin)
+│   ├── docker-compose.yml        # Stack modular (core, ai, edge-media, monitoring, admin)
 │   ├── Caddyfile                 # Reverse proxy HTTPS subdomain (`tls internal`)
 │   └── .env.example              # Template variabel lingkungan aman
 ├── server_setup/
@@ -69,17 +73,18 @@ python3 -m server_setup checklist
 # 2. (Ubuntu/Debian Server) Jalankan bootstrap & install Tailscale
 sudo bash scripts/ubuntu-bootstrap.sh --install-tailscale
 
-# 3. Cek kesiapan host, RAM, Docker daemon & port
-python3 -m server_setup preflight
+# 3. Cek kesiapan host, RAM, GPU VRAM, disk headroom, Docker daemon & port
+python3 -m server_setup preflight --min-disk-gb 20
 
 # 4. Generate docker/.env (mode 0600) dengan secret acak
 python3 -m server_setup generate-env --output docker/.env
 
-# 5. Audit keamanan konfigurasi & SSH aktif
+# 5. Audit keamanan konfigurasi, SSH aktif, dan watchdog/log-rotation
 python3 -m server_setup audit --dir docker
 sudo python3 -m server_setup audit --ssh
+sudo python3 -m server_setup audit --watchdog
 
-# 6. Jalankan stack inti (+ opsional --profile ai --profile monitoring --profile admin)
+# 6. Jalankan stack inti (+ opsional --profile ai --profile edge-media --profile monitoring --profile admin)
 docker compose -f docker/docker-compose.yml --profile core up -d
 ```
 

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .config_audit import audit_active_ssh, audit_directory, generate_secure_env
+from .config_audit import audit_active_ssh, audit_directory, audit_watchdog_and_logs, generate_secure_env
 from .preflight import run_preflight
 
 
@@ -32,18 +32,43 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    pre = sub.add_parser("preflight", help="Check OS, RAM, hardware, Docker runtime, disk space, and server ports.")
+    pre = sub.add_parser("preflight", help="Check OS, RAM, GPU VRAM, hardware, Docker runtime, disk headroom, and ports.")
     pre.add_argument("--disk", default=".", help="Path to check free disk space (default: .)")
-    pre.add_argument("--min-gb", type=float, default=20.0, help="Minimum recommended free GB (default: 20)")
+    pre.add_argument(
+        "--min-disk-gb",
+        "--min-gb",
+        dest="min_disk_gb",
+        type=float,
+        default=20.0,
+        help="Minimum recommended free disk GB (default: 20)",
+    )
+    pre.add_argument(
+        "--max-disk-pct",
+        type=float,
+        default=85.0,
+        help="Disk usage percentage threshold for retention warning (default: 85)",
+    )
     pre.add_argument("--min-ram-gb", type=float, default=8.0, help="Minimum recommended RAM GB for Ollama (default: 8)")
+    pre.add_argument(
+        "--min-vram-gb",
+        type=float,
+        default=0.0,
+        help="Optional minimum NVIDIA GPU VRAM GB for local AI/Whisper/Ollama (default: 0 = informational)",
+    )
     pre.add_argument("--min-score", type=int, default=70, help="Minimum readiness score for exit code 0 (default: 70)")
     pre.add_argument("--skip-ports", action="store_true", help="Skip local TCP port availability checks")
     pre.add_argument("--skip-docker", action="store_true", help="Skip Docker daemon & compose checks")
+    pre.add_argument("--skip-gpu", action="store_true", help="Skip NVIDIA GPU / VRAM detection")
     pre.add_argument("--json", action="store_true", help="Output report as JSON")
 
-    aud = sub.add_parser("audit", help="Audit Docker Compose, .env, static SSH files, or active `sshd -T`.")
+    aud = sub.add_parser("audit", help="Audit Docker Compose, .env, SSH (`sshd -T`), or host watchdog/log-rotation.")
     aud.add_argument("--dir", default="docker", help="Directory to scan (default: docker)")
     aud.add_argument("--ssh", action="store_true", help="Audit active effective SSH daemon config via `sshd -T`")
+    aud.add_argument(
+        "--watchdog",
+        action="store_true",
+        help="Audit host Docker daemon log rotation, journald cap, and edge watchdog timer",
+    )
     aud.add_argument("--use-docker-cli", action="store_true", help="Parse compose files via `docker compose config --format json`")
     aud.add_argument("--json", action="store_true", help="Output audit report as JSON")
 
@@ -67,10 +92,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "preflight":
         report = run_preflight(
             disk_path=args.disk,
-            min_free_gb=args.min_gb,
+            min_free_gb=args.min_disk_gb,
             min_ram_gb=args.min_ram_gb,
+            max_disk_pct=args.max_disk_pct,
+            min_vram_gb=args.min_vram_gb,
             check_ports=not args.skip_ports,
             check_docker=not args.skip_docker,
+            check_gpu=not args.skip_gpu,
         )
         if args.json:
             print(json.dumps(report.to_dict(), indent=2))
@@ -78,7 +106,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             ram_txt = f"{report.ram_total_gb} GB" if report.ram_total_gb is not None else "unknown"
             print(f"Host: {report.hostname} ({report.os_name} {report.os_release} / {report.architecture})")
             print(f"Python: {report.python_version} | CPU Cores: {report.cpu_cores} | RAM: {ram_txt}")
-            print(f"Disk ({report.disk_path}): {report.disk_free_gb} GB free / {report.disk_total_gb} GB total")
+            print(
+                f"Disk ({report.disk_path}): {report.disk_free_gb} GB free / {report.disk_total_gb} GB total "
+                f"({report.disk_used_pct}% used, headroom: {report.disk_headroom_gb:+.2f} GB)"
+            )
+            if report.gpu.available:
+                print(
+                    f"GPU: {report.gpu.name} | VRAM: {report.gpu.vram_free_gb} GB free / "
+                    f"{report.gpu.vram_total_gb} GB total (driver {report.gpu.driver_version})"
+                )
+            else:
+                print("GPU: None detected (CPU-only mode or `nvidia-smi` unavailable)")
             print(
                 f"Docker: compose={'OK (' + str(report.docker.compose_version) + ')' if report.docker.compose_available else 'MISSING'} | "
                 f"daemon={'REACHABLE (' + str(report.docker.server_version) + ')' if report.docker.daemon_reachable else 'UNREACHABLE'}"
@@ -102,7 +140,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.readiness_score >= args.min_score else 1
 
     if args.command == "audit":
-        report = audit_active_ssh() if args.ssh else audit_directory(args.dir, use_docker_cli=args.use_docker_cli)
+        if args.ssh:
+            report = audit_active_ssh()
+        elif args.watchdog:
+            report = audit_watchdog_and_logs()
+        else:
+            report = audit_directory(args.dir, use_docker_cli=args.use_docker_cli)
         if args.json:
             print(json.dumps(report.to_dict(), indent=2))
         else:

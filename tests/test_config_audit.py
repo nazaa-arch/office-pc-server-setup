@@ -6,7 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server_setup.config_audit import audit_active_ssh, audit_directory, generate_secure_env
+from server_setup.config_audit import (
+    audit_active_ssh,
+    audit_directory,
+    audit_watchdog_and_logs,
+    generate_secure_env,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -63,6 +68,7 @@ class TestConfigAudit(unittest.TestCase):
                 "COMPOSE-005",
                 "COMPOSE-006",
                 "COMPOSE-007",
+                "COMPOSE-008",
                 "ENV-001",
                 "ENV-002",
                 "SSH-001",
@@ -116,6 +122,50 @@ class TestConfigAudit(unittest.TestCase):
 
             with self.assertRaises(FileExistsError):
                 generate_secure_env(REPO_ROOT / "docker" / ".env.example", dst, overwrite=False)
+
+    def test_audit_watchdog_and_logs_pass_and_fail_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            daemon_json = root / "daemon.json"
+            journald_dir = root / "journald.conf.d"
+            journald_dir.mkdir()
+            watchdog_sh = root / "watchdog.sh"
+            timer_unit = root / "office-watchdog.timer"
+
+            # Fully configured host passes with zero findings
+            daemon_json.write_text(
+                '{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}\n',
+                encoding="utf-8",
+            )
+            (journald_dir / "00-office-server.conf").write_text(
+                "[Journal]\nSystemMaxUse=500M\n",
+                encoding="utf-8",
+            )
+            watchdog_sh.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            timer_unit.write_text("[Timer]\nOnUnitActiveSec=2min\n", encoding="utf-8")
+
+            good = audit_watchdog_and_logs(
+                daemon_json_path=daemon_json,
+                watchdog_script=watchdog_sh,
+                journald_conf_dir=journald_dir,
+                systemd_timer_path=timer_unit,
+            )
+            self.assertTrue(good.passed)
+            self.assertEqual(good.files_scanned, 4)
+            self.assertEqual(len(good.findings), 0)
+
+            # Missing files & unconfigured log-opts trigger expected findings
+            bad_daemon = root / "daemon-missing-opts.json"
+            bad_daemon.write_text('{"log-driver": "json-file"}\n', encoding="utf-8")
+            bad = audit_watchdog_and_logs(
+                daemon_json_path=bad_daemon,
+                watchdog_script=root / "nonexistent-watchdog.sh",
+                journald_conf_dir=root / "empty-journald",
+                systemd_timer_path=root / "missing.timer",
+            )
+            self.assertFalse(bad.passed)
+            rule_ids = {f.rule_id for f in bad.findings}
+            self.assertEqual(rule_ids, {"LOG-002", "LOG-003", "WATCHDOG-001", "WATCHDOG-002"})
 
 
 if __name__ == "__main__":

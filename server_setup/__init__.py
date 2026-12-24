@@ -11,10 +11,13 @@ from .config_audit import (
     AuditReport,
     audit_active_ssh,
     audit_directory,
+    audit_watchdog_and_logs,
     generate_secure_env,
 )
 from .preflight import (
+    GpuStatus,
     PreflightReport,
+    check_gpu_status,
     check_port_status,
     get_total_ram_gb,
     run_preflight,
@@ -38,10 +41,13 @@ __version__ = _resolve_version()
 __all__ = [
     "AuditFinding",
     "AuditReport",
+    "GpuStatus",
     "PreflightReport",
     "__version__",
     "audit_active_ssh",
     "audit_directory",
+    "audit_watchdog_and_logs",
+    "check_gpu_status",
     "check_port_status",
     "generate_secure_env",
     "get_total_ram_gb",
