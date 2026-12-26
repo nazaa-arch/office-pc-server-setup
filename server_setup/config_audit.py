@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -651,7 +652,11 @@ def generate_secure_env(template_path: str | Path, output_path: str | Path, over
             key = key.strip()
             val = raw_val.strip().strip("'\"")
             if (_SECRET_KEY_RE.search(key) and not val) or (val and _PLACEHOLDER_VALUE_RE.match(val)):
-                out_lines.append(f"{key}={secrets.token_hex(32)}")
+                if key.upper().endswith("MASTER_KEY"):
+                    generated = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+                else:
+                    generated = secrets.token_hex(32)
+                out_lines.append(f"{key}={generated}")
                 continue
         out_lines.append(line)
 

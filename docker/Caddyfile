@@ -17,6 +17,11 @@ ai.{$SERVER_HOST:office.home.arpa} {
 	reverse_proxy open-webui:8080
 }
 
+sentinel.{$SERVER_HOST:office.home.arpa} {
+	tls internal
+	reverse_proxy sentinel-gateway:8000
+}
+
 status.{$SERVER_HOST:office.home.arpa} {
 	tls internal
 	reverse_proxy uptime-kuma:3001

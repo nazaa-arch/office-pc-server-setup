@@ -44,6 +44,9 @@ jobs:
       - name: Validate Docker Compose syntax & audit via Docker CLI
         env:
           WEBUI_SECRET_KEY: ci-validation-dummy-secret
+          SENTINEL_API_KEY: ci-validation-dummy-sentinel-key
+          SENTINEL_ADMIN_API_KEY: ci-validation-dummy-admin-key
+          SENTINEL_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
         run: |
           docker compose -f docker/docker-compose.yml --profile "*" config -q
           python3 -m server_setup audit --dir docker --use-docker-cli
