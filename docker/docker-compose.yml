@@ -84,7 +84,7 @@ services:
 
   # Dozzle is NOT routed via public Caddy; access via `tailscale serve` or SSH tunnel.
   dozzle:
-    image: amir20/dozzle:v8.12.6
+    image: amir20/dozzle:v11.6.5
     container_name: office-dozzle
     profiles: ["monitoring"]
     restart: unless-stopped
