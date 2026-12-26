@@ -206,7 +206,7 @@ services:
   # Optional 24/7 Edge Media / CCTV & Audio Bridge router (RTSP / HLS / WebRTC).
   # Pair with `scripts/watchdog.sh` + `docs/SYSTEMD_WATCHDOG.md` for ring-buffer pruning.
   mediamtx:
-    image: bluenviron/mediamtx:1.12.2
+    image: bluenviron/mediamtx:1.23.0
     container_name: office-mediamtx
     profiles: ["edge-media"]
     restart: unless-stopped
